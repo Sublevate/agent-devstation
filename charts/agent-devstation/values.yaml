@@ -42,6 +42,8 @@ storage:
 
 editor:
   enabled: false
+  # Proxy mode requires an authenticating proxy and isolated backend access.
+  authMode: password
   existingSecret: ""
   passwordKey: password
 
