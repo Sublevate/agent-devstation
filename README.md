@@ -2,9 +2,16 @@
 
 # Agent Devstation
 
-A prebuilt Docker workspace for **Codex**, **Claude Code**, GitHub CLI, and optional SDKs, Docker client tools, FFmpeg, Playwright Chromium, and browser editing. Projects live under `/home/dev/workspaces`; the agents and editor share the same files and SDKs. Images support Linux AMD64 and ARM64. Neither setup needs a repository clone or image build.
+A prebuilt workspace for **Codex**, **Claude Code** and GitHub CLI on Linux AMD64 and ARM64. Run it with Docker Compose or the [Kubernetes Helm chart](docs/kubernetes.md). Agents and the optional browser editor share projects under `/home/dev/workspaces`.
 
-Optional startup installs keep the published image focused. Enable [Docker client tools](docs/guide.md#docker-client-tools) with `AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true`, [FFmpeg with H.264/AAC MP4 support](docs/guide.md#ffmpeg) with `AGENT_DEVSTATION_FFMPEG_ENABLED=true`, or a [shared Playwright Chromium browser](docs/guide.md#playwright-chromium) with `AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED=true`. All three options are off by default and download only when selected.
+The image includes [full FFmpeg](docs/guide.md#ffmpeg), Kubernetes tools, ImageMagick, PDF utilities and the [devstation CLI](docs/cli.md). Select SDKs at startup or from the container terminal. [Docker client tools](docs/guide.md#docker-client-tools) and [Playwright Chromium](docs/guide.md#playwright-chromium) remain optional.
+
+```sh
+devstation status
+devstation sdk install dotnet 10
+devstation tools list
+devstation doctor
+```
 
 ## Simple setup: terminal agents
 
@@ -21,18 +28,30 @@ Use this for terminal work without changing host sandbox settings. Codex runs wi
 3. Clone a project, then run either agent from it:
 
    ```sh
-   docker compose exec -u dev agent-devstation git clone https://github.com/you/project.git /home/dev/workspaces/project
+   docker compose exec -u dev agent-devstation devstation repos clone you/project
    docker compose exec -u dev -w /home/dev/workspaces/project agent-devstation codex --no-daemon --sandbox danger-full-access
    docker compose exec -u dev -w /home/dev/workspaces/project agent-devstation claude
    ```
 
 Run `docker compose exec -u dev agent-devstation bash` for a shell. The default Compose selects Python `3.14` and Node.js `24`; [change SDKs or enable the editor](#customize-either-setup) when needed. Claude Code phone Remote Control is also available with an eligible subscription; see the [full setup](#full-setup-editor-and-phone-remote-control).
 
+### Working with multiple repositories
+
+Each checkout gets its own folder under `/home/dev/workspaces`. From the container shell or editor terminal, clone another repository, list all checkouts with their full paths, and open a shell in the new one.
+
+```sh
+devstation repos clone you/second-project
+devstation repos
+devstation repos open second-project
+```
+
+Use `exit` to return to the previous shell. You can also [start an agent directly in a repository](docs/cli.md#repositories).
+
 ## Full setup: editor and phone Remote Control
 
 This enables the browser editor and Codex's Linux sandbox so you can use **either or both agents' official phone workflows**. Codex phone pairing in a headless container is experimental and depends on your ChatGPT account and phone UI. Claude Code requires an eligible subscription account; an API key alone cannot enable its Remote Control.
 
-1. Install Docker Engine with Compose. Save this complete example as `compose.yaml` in a folder on your server. Choose SDK versions you need; empty values leave those SDKs off.
+1. Install Docker Engine with Compose. Save [scripts/seccomp.sh](scripts/seccomp.sh) beside your Compose file and run `bash seccomp.sh > devstation.json` on the Docker host with Bash, curl, jq and shasum installed. Save the example below as `compose.yaml` in the same folder. Choose SDK versions you need; empty values leave those SDKs off.
 
    ```yaml
    services:
@@ -42,11 +61,14 @@ This enables the browser editor and Codex's Linux sandbox so you can use **eithe
        container_name: agent-devspace
        pull_policy: always
        restart: unless-stopped
-       init: true
        security_opt:
-         - seccomp=unconfined
+         - seccomp=./devstation.json
          - apparmor=unconfined
        environment:
+         UV_CACHE_DIR: /var/cache/devstation/uv
+         PIP_CACHE_DIR: /var/cache/devstation/pip
+         npm_config_cache: /var/cache/devstation/npm
+         npm_config_store_dir: /var/cache/devstation/pnpm-store
          AGENT_DEVSTATION_SDK_PYTHON: "3.14"
          AGENT_DEVSTATION_SDK_NODE: "24"
          AGENT_DEVSTATION_SDK_DOTNET: ""
@@ -60,11 +82,13 @@ This enables the browser editor and Codex's Linux sandbox so you can use **eithe
        volumes:
          - ./workspaces:/home/dev/workspaces
          - devstation-home:/home/dev
+         - devstation-cache:/var/cache/devstation
        ports:
          - "127.0.0.1:8080:8080"
 
    volumes:
      devstation-home:
+     devstation-cache:
    ```
 
 2. In the same folder, create a local `.env` containing `AGENT_DEVSTATION_VSCODE_PASSWORD=your-long-unique-password`, replacing the example value with a unique password. Keep it private and out of Git. Run `docker compose up -d`; first startup downloads the selected SDKs and editor. The password opens the editor's own login page; it is separate from agent accounts.
@@ -73,7 +97,7 @@ This enables the browser editor and Codex's Linux sandbox so you can use **eithe
    ```sh
    docker compose exec -u dev agent-devstation codex login --device-auth
    docker compose exec -u dev agent-devstation claude auth login
-   docker compose exec -u dev agent-devstation git clone https://github.com/you/project.git /home/dev/workspaces/project
+   docker compose exec -u dev agent-devstation devstation repos clone you/project
    ```
 
    Run only the login commands you need. If you use GitHub CLI, also run `docker compose exec -u dev agent-devstation gh auth login`.
@@ -84,7 +108,7 @@ This enables the browser editor and Codex's Linux sandbox so you can use **eithe
    docker compose exec -u dev agent-devstation codex sandbox -c 'sandbox_mode="read-only"' /bin/sh -lc 'cd "$HOME" && pwd -P'
    ```
 
-   It should print `/home/dev`. For `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, follow the [Ubuntu 24.04 or 26.04 host instructions](docs/guide.md#bwrap-loopback-error). The image includes `bubblewrap`; the two `security_opt` settings relax Docker's seccomp and container AppArmor filters for this service.
+   It should print `/home/dev`. For `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, follow the [Ubuntu 24.04 or 26.04 host instructions](docs/guide.md#bwrap-loopback-error). The generated seccomp profile allows the namespace and mount operations used by bubblewrap. This example disables the container AppArmor filter for this service.
 
 5. Run the phone commands for whichever agent you use. Codex starts its background server and pairs while signed in to the same ChatGPT account. Claude Code shows a URL or QR code; keep its command running while using it.
 
@@ -94,7 +118,7 @@ This enables the browser editor and Codex's Linux sandbox so you can use **eithe
    docker compose exec -u dev -w /home/dev/workspaces/project agent-devstation claude remote-control
    ```
 
-   Codex resumes a successful Remote Control start after container recreation; Claude's command must be run again. Neither agent needs a public inbound port. [Phone details and limitations](docs/guide.md#official-phone-remote-control).
+   Codex remembers a successful start and retries disconnections until stopped or logged out. Restart Claude’s command manually after container recreation. Neither agent needs a public inbound port. [Phone details and limitations](docs/guide.md#official-phone-remote-control).
 
 6. Open the editor at `http://localhost:8080` **on the Docker host** and enter the `.env` password. From another machine, run `ssh -L 8080:127.0.0.1:8080 user@your-server` and open `http://localhost:8080` locally. Alternatively, use your own reverse proxy with TLS, authentication, and WebSocket support. A containerized proxy must share a Docker network with Agent Devstation and target **port 8080**. Only the editor uses that port; do not publish an agent protocol port. [Editor details](docs/guide.md#browser-editor).
 
@@ -126,9 +150,9 @@ Use `docker compose exec -u dev -w /home/dev/workspaces/project agent-devstation
 | `AGENT_DEVSTATION_SDK_GO` | `1.26` |
 | `AGENT_DEVSTATION_SDK_RUST` | `1.85` |
 
-Set versions in Compose (or use an ignored `.env` with the linked default Compose file). An empty value disables an SDK. A partial number selects the latest matching release at install time; an exact number such as `24.0.1` pins it. `.x` is not accepted. After editing Compose, run `docker compose up -d`: Compose recreates the container and startup installs selected SDKs and removes unselected ones. A normal restart reuses installed versions. [SDK details](docs/guide.md#sdk-selection).
+Set versions in Compose (or use an ignored `.env` with the linked default Compose file). An empty value disables an SDK. A partial number selects the latest matching release at install time; an exact number such as `24.0.1` pins it. `.x` is not accepted. After editing Compose, run `docker compose up -d`: Compose recreates the container and startup installs selected SDKs and removes unselected ones. A normal restart reuses installed versions. [CLI overrides](docs/cli.md#sdks-and-tools) take precedence until you run `devstation sdk reset NAME`. [SDK details](docs/guide.md#sdk-selection).
 
-Optional tools default to false. Set `AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true` for Docker CLI, Compose, and Buildx; `AGENT_DEVSTATION_FFMPEG_ENABLED=true` for FFmpeg and FFprobe with verified H.264/AAC MP4 support; or `AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED=true` for shared Chromium. Playwright continues to manage its own limited FFmpeg helper for browser recording when shared Chromium is enabled, regardless of the full FFmpeg setting. Set `AGENT_DEVSTATION_PLAYWRIGHT_VERSION` to the exact Playwright version used by your project; its default is `1.63.0`.
+FFmpeg and FFprobe with verified H.264/AAC MP4 support are enabled by default. Set `AGENT_DEVSTATION_FFMPEG_ENABLED=false` to disable them. Set `AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true` for Docker CLI, Compose and Buildx, or `AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED=true` for shared Chromium. Playwright continues to manage its own limited FFmpeg helper for browser recording when shared Chromium is enabled, regardless of the full FFmpeg setting. Set `AGENT_DEVSTATION_PLAYWRIGHT_VERSION` to the exact Playwright version used by your project; its default is `1.63.0`.
 
 The linked Compose file leaves the editor off. To enable it there, set `AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true`, set `AGENT_DEVSTATION_VSCODE_PASSWORD` in `.env`, and uncomment its loopback port mapping. Disabling it removes its installation. On Linux, set `AGENT_DEVSTATION_UID` and `AGENT_DEVSTATION_GID` to match your project files if they are not owned by `1000:1000`.
 

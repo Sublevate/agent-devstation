@@ -37,7 +37,7 @@ wait_for_writable_node() {
   local container_name=${1:-$name}
   for _ in $(seq 1 60); do
     # npm can run before the entrypoint finishes giving dev write access.
-    if docker exec -u dev "$container_name" bash -c 'npm --version >/dev/null && npx --version >/dev/null && test -w /opt/sdk/node/current/bin && test -w /opt/sdk/node/current/lib/node_modules' >/dev/null 2>&1; then
+    if docker exec -u dev "$container_name" bash -c 'npm --version >/dev/null && npx --version >/dev/null && pnpm --version >/dev/null && test -w /opt/sdk/node/current/bin && test -w /opt/sdk/node/current/lib/node_modules' >/dev/null 2>&1; then
       return 0
     fi
     if [[ $(docker inspect -f '{{.State.Running}}' "$container_name") != true ]]; then
@@ -51,25 +51,45 @@ wait_for_writable_node() {
 }
 
 bash tests/codex-wrapper.sh
+docker run --rm -i --entrypoint bash "$image" -es <<'SH'
+  jq -e --arg revision "$DEVSTATION_REVISION" --arg arch "$(dpkg --print-architecture)" \
+    --arg kubectl "$(kubectl version --client -o json | jq -r .clientVersion.gitVersion)" \
+    --arg helm "$(helm version --template "{{.Version}}")" \
+    --arg ffmpeg "$(dpkg-query -W -f='${Version}' ffmpeg)" '
+    .revision == $revision and .platform == ("linux/" + $arch) and
+    .versions.kubectl == ($kubectl | ltrimstr("v")) and
+    .versions.helm == ($helm | ltrimstr("v")) and .versions.ffmpeg == $ffmpeg and
+    ([.versions.codex,.versions.claude,.versions.gh,.versions.uv] | all(length > 0)) and
+    (.downloads | length == 8) and
+    all(.downloads[]; (.sha256 | test("^[0-9a-f]{64}$")) and (.url | startswith("https://")))
+    ' /usr/local/share/devstation/build-versions.json
+SH
+docker run --rm -i "$image" bash -s < tests/cli-management.sh
+docker run --rm -i "$image" bash -s < tests/projects.sh
+docker run --rm -i --entrypoint /opt/devstation/bin/python "$image" - /usr/local/bin/devstation < tests/monitor.py
 
 # The simple Compose path retains Docker's default security filters. The
 # optional sandboxed path needs the options below; test that path separately.
 test "$(docker compose config --format json | jq -r '.services["agent-devstation"].security_opt // [] | length')" = 0
 docker compose config --format json | jq -e '.services["agent-devstation"].volumes | any(.target == "/home/dev/workspaces")' >/dev/null
 docker run --rm "$image" bash -lc 'test -x /usr/bin/bwrap'
-test "$(docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined "$image" \
+profile=$(mktemp)
+bash scripts/seccomp.sh > "$profile"
+test "$(docker run --rm --security-opt seccomp="$profile" --security-opt apparmor=unconfined "$image" \
   codex sandbox -c 'sandbox_mode="read-only"' /bin/sh -lc 'cd "$HOME" && pwd -P')" = /home/dev
-if docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined "$image" \
+if docker run --rm --security-opt seccomp="$profile" --security-opt apparmor=unconfined "$image" \
   codex sandbox -c 'sandbox_mode="read-only"' /bin/sh -lc 'touch /home/dev/workspaces/codex-read-only-probe' >/dev/null 2>&1; then
   echo 'Codex read-only sandbox allowed a workspace write' >&2
   exit 1
 fi
 
+rm -f "$profile"
+docker run --rm "$image" bash -ec 'kubectl version --client && helm version && kustomize version && argocd version --client && talosctl version --client && yq --version && for tool in kubectx kubens dig ip nc openssl envsubst file lsof strace pdfinfo tini python3; do command -v "$tool" || exit 1; done; command -v magick || command -v convert'
 # Compose can create ./workspaces as an empty root-owned bind source on Linux.
 # The image must make that mount writable without taking over existing files.
 docker volume create "$workspace_volume" >/dev/null
 docker run --rm --mount "type=volume,src=$workspace_volume,dst=/home/dev/workspaces,volume-nocopy" --entrypoint bash "$image" -lc \
-  'chown root:root /home/dev/workspaces; chmod 755 /home/dev/workspaces'
+  'chown root:root /home/dev/workspaces; chmod 755 /home/dev/workspaces; mkdir -m 0700 /home/dev/workspaces/lost+found'
 docker run --rm --mount "type=volume,src=$workspace_volume,dst=/home/dev/workspaces,volume-nocopy" "$image" bash -lc \
   'test "$HOME" = /home/dev && test -w "$HOME" && test -w /home/dev/workspaces && git init -q --bare /tmp/smoke-origin.git && git clone -q /tmp/smoke-origin.git /home/dev/workspaces/Watchtower && test -d /home/dev/workspaces/Watchtower/.git'
 docker run --rm --mount "type=volume,src=$workspace_volume,dst=/home/dev/workspaces,volume-nocopy" --entrypoint bash "$image" -lc \
@@ -81,7 +101,7 @@ if output=$(docker run --rm -e AGENT_DEVSTATION_UID=1234 -e AGENT_DEVSTATION_GID
 fi
 [[ "$output" == *'/home/dev/workspaces is not writable by dev'* ]] || { echo "$output" >&2; exit 1; }
 docker run --rm --mount "type=volume,src=$workspace_volume,dst=/home/dev/workspaces,volume-nocopy" --entrypoint bash "$image" -lc \
-  'test "$(stat -c %u /home/dev/workspaces)" = 0 && test "$(stat -c %u /home/dev/workspaces/Watchtower)" = 1000'
+  'test "$(stat -c %u /home/dev/workspaces)" = 0 && test "$(stat -c %u /home/dev/workspaces/Watchtower)" = 1000 && test "$(stat -c %u /home/dev/workspaces/lost+found)" = 0'
 
 # The Compose layout nests a project mount under the persisted home volume.
 docker volume create "$nested_home_volume" >/dev/null
@@ -106,17 +126,41 @@ docker run --rm -v "$cache_volume:/home/dev" --entrypoint bash "$image" -lc \
   'mkdir -p /home/dev/.cache/uv; chown dev:dev /home/dev/.cache; touch /home/dev/.cache/uv/root-owned'
 docker run --rm -v "$cache_volume:/home/dev" "$image" bash -lc \
   'test -w /home/dev/.cache/uv/root-owned && test -f /home/dev/.cache/.agent-devstation-ownership-v1'
+# A dedicated cache volume must remain writable when a deployment changes UID.
+docker run --rm -v "$cache_volume:/var/cache/devstation" "$image" bash -ec \
+  'mkdir -p /var/cache/devstation/npm/_logs && touch /var/cache/devstation/npm/_logs/file'
+docker run --rm -e AGENT_DEVSTATION_UID=1234 -e AGENT_DEVSTATION_GID=1234 -v "$cache_volume:/var/cache/devstation" "$image" \
+  test -w /var/cache/devstation/npm/_logs/file
 docker run --rm -e AGENT_DEVSTATION_UID=1234 -e AGENT_DEVSTATION_GID=1234 "$image" bash -lc \
   'test "$(id -u):$(id -g)" = 1234:1234 && test -w /home/dev/.codex && test -w /home/dev/workspaces'
 docker run --rm -e AGENT_DEVSTATION_UID=33 -e AGENT_DEVSTATION_GID=20 "$image" bash -lc \
   'test "$(id -u):$(id -g)" = 33:20 && test -w /home/dev/.codex && test -w /home/dev/workspaces'
 
 docker run -d --name "$name" -e AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=false "$image" >/dev/null
+for _ in {1..30}; do
+  if docker exec "$name" /usr/local/lib/agent-devstation/healthcheck.sh; then break; fi
+  sleep 1
+done
+docker exec "$name" /usr/local/lib/agent-devstation/healthcheck.sh
 sleep 3
+docker exec -u dev "$name" devstation checkpoint test "Checking rollout"
+docker exec -u dev "$name" devstation resume test | jq -e '.summary=="Checking rollout"'
+docker exec "$name" /usr/local/lib/agent-devstation/healthcheck.sh --live
+docker exec -u dev "$name" devstation status | grep 'Workstation ready'
+docker exec -u dev "$name" devstation tools list | grep 'kubectl'
+docker exec -u dev "$name" devstation tools install ffmpeg
+docker exec -i -u dev "$name" bash -s < tests/ffmpeg-functional.sh
+docker exec -u dev "$name" devstation cleanup
+docker exec -u dev "$name" devstation codex status
+docker exec -u dev "$name" touch -d '5 minutes ago' /run/agent-devstation/monitor/heartbeat
+if docker exec "$name" /usr/local/lib/agent-devstation/healthcheck.sh --live; then exit 1; fi
+docker exec -u dev "$name" touch /run/agent-devstation/monitor/heartbeat
+docker exec -u dev "$name" devstation sdk list
+if docker exec -u dev "$name" devstation sdk install node 24.x; then exit 1; fi
 docker exec -u dev "$name" bash -lc 'codex --version && claude --version && gh --version && ! command -v code-server'
 # Optional tools are absent unless selected.
 docker exec -u dev "$name" bash -lc \
-  '! command -v docker && ! command -v dockerd && ! command -v ffmpeg && ! command -v ffprobe && test -L /opt/playwright-browsers && test -w "$PLAYWRIGHT_BROWSERS_PATH" && touch "$PLAYWRIGHT_BROWSERS_PATH/project-cache-probe"'
+  '! command -v docker && ! command -v dockerd && command -v ffmpeg && command -v ffprobe && test -L /opt/playwright-browsers && test -w "$PLAYWRIGHT_BROWSERS_PATH" && touch "$PLAYWRIGHT_BROWSERS_PATH/project-cache-probe"'
 docker exec -u root "$name" /usr/local/lib/agent-devstation/install-playwright-browser.sh
 docker exec -u dev "$name" test -f /home/dev/.cache/ms-playwright/project-cache-probe
 docker exec -u dev "$name" bash -lc '
@@ -127,7 +171,7 @@ docker exec -u dev "$name" bash -lc '
   claude auth --help | grep "login" >/dev/null
   claude --help | grep -- "--remote-control" >/dev/null
 '
-docker exec -u dev "$name" bash -lc 'for sdk in python python3 pip3 node npm npx corepack dotnet java javac go gofmt rustc cargo rustup; do if command -v "$sdk" >/dev/null; then echo "Unexpected SDK command: $sdk" >&2; exit 1; fi; done'
+docker exec -u dev "$name" bash -lc 'for sdk in python pip3 node npm npx corepack dotnet java javac go gofmt rustc cargo rustup; do if command -v "$sdk" >/dev/null; then echo "Unexpected SDK command: $sdk" >&2; exit 1; fi; done'
 docker exec -u dev "$name" bash -lc '! curl -s --max-time 1 -o /dev/null http://127.0.0.1:8080/'
 docker rm -f "$name" >/dev/null
 
@@ -145,6 +189,7 @@ for generation in 1 2; do
     [[ "$status" == 0 || "$status" == 1 ]] || { cat /tmp/codex-remote-start.log; exit 1; }
     test -x /home/dev/.codex/packages/app-server-daemon/current/bin/codex
     test -S /home/dev/.codex/app-server-control/app-server-control.sock
+    devstation codex status | grep -E "^Remote Control (disabled|connecting|connected|errored) "
     touch /home/dev/.codex/.agent-devstation-remote-control-enabled
   '
   else
@@ -208,7 +253,7 @@ done
 wait_for_editor
 
 echo 'Checking SDK commands and editor login'
-docker exec -u dev "$name" bash -lc 'python3 --version && node --version && dotnet --version && java -version && go version && rustc --version && cargo --version && test "$JAVA_HOME" = /opt/sdk/java/current && test "$DOTNET_ROOT" = /opt/sdk/dotnet/current'
+docker exec -u dev "$name" bash -lc 'python3 --version && pnpm --version && node --version && dotnet --version && java -version && go version && rustc --version && cargo --version && test "$JAVA_HOME" = /opt/sdk/java/current && test "$DOTNET_ROOT" = /opt/sdk/dotnet/current'
 docker exec -u dev "$name" code-server --version
 docker exec -i -u dev -e DOTNET_CLI_TELEMETRY_OPTOUT=1 "$name" bash -s < tests/sdk-functional.sh
 docker exec -u dev "$name" bash -lc 'curl -s -D - -o /dev/null http://127.0.0.1:8080/ | grep -qi "Location: ./login"'
@@ -229,7 +274,7 @@ docker logs "$name" 2>&1 | grep '^Found code-server .*; already installed$' >/de
 
 # A failed download can leave the current path without a working command. The
 # next start must repair it instead of entering a permanent restart loop.
-docker exec -u root "$name" mv /opt/sdk/node/current/bin/npm /opt/sdk/node/current/bin/npm.incomplete
+docker exec -u root "$name" mv /opt/sdk/node/current/bin/pnpm /opt/sdk/node/current/bin/pnpm.incomplete
 docker restart "$name" >/dev/null
 wait_for_writable_node
 docker logs "$name" 2>&1 | grep '^Removing incomplete node installation$' >/dev/null
@@ -258,17 +303,22 @@ docker logs "$name" 2>&1 | grep '^Removing incomplete go installation$' >/dev/nu
 
 # A changed selector replaces the installed version, and an empty selector
 # removes it, even before a Compose recreation discards the container layer.
-replacement=$(docker exec -u root -e HOME=/root -e AGENT_DEVSTATION_SDK_NODE=22 "$name" /usr/local/lib/agent-devstation/install-sdks.sh)
+replacement=$(docker exec -u dev "$name" devstation sdk install node 22)
 [[ "$replacement" == *'Uninstalling node '* && "$replacement" == *'Installing node 22'* ]] || { echo "$replacement" >&2; exit 1; }
 docker exec -u dev "$name" bash -lc 'node --version | grep -q "^v22\."'
-removal=$(docker exec -u root -e HOME=/root -e AGENT_DEVSTATION_SDK_NODE= "$name" /usr/local/lib/agent-devstation/install-sdks.sh)
+removal=$(docker exec -u dev "$name" devstation sdk remove node)
 [[ "$removal" == *'Uninstalling node (not selected)'* ]] || { echo "$removal" >&2; exit 1; }
-docker exec -u dev "$name" bash -lc '! command -v node && test ! -e /opt/sdk/node'
+docker exec -u dev "$name" bash -lc '! command -v node && test ! -e /opt/sdk/node && python3 -m pip --version && dotnet --version'
+docker restart "$name" >/dev/null
+wait_for_editor
+docker exec -u dev "$name" bash -lc '! command -v node'
+docker exec -u dev "$name" devstation sdk reset node
+docker exec -u dev "$name" bash -lc 'node --version | grep -q "^v24\." && pnpm --version'
 
 docker rm -f "$name" >/dev/null
 docker run -d --name "$name" "$image" >/dev/null
 sleep 3
-docker exec -u dev "$name" bash -lc 'for sdk in python python3 pip3 node npm npx corepack dotnet java javac go gofmt rustc cargo rustup code-server; do ! command -v "$sdk" || exit 1; done; test ! -e /opt/code-server'
+docker exec -u dev "$name" bash -lc 'for sdk in python pip3 node npm npx corepack dotnet java javac go gofmt rustc cargo rustup code-server; do ! command -v "$sdk" || exit 1; done; test ! -e /opt/code-server'
 
 # Selected tools install at startup and work as dev. A project-owned Playwright
 # package must be able to launch the shared Chromium binary. Node 26 must start
@@ -281,7 +331,7 @@ docker run -d --name "$optional_name" --shm-size=1g \
   "$image" >/dev/null
 optional_ready=false
 for _ in $(seq 1 300); do
-  if docker logs "$optional_name" 2>&1 | grep '^Playwright Chromium 1.63.0 ready$' >/dev/null; then optional_ready=true; break; fi
+  if docker exec "$optional_name" /usr/local/lib/agent-devstation/healthcheck.sh 2>/dev/null; then optional_ready=true; break; fi
   if [[ $(docker inspect -f '{{.State.Running}}' "$optional_name") != true ]]; then docker logs "$optional_name"; exit 1; fi
   sleep 2
 done
@@ -295,12 +345,12 @@ docker exec -i -u dev "$optional_name" bash -s < tests/ffmpeg-functional.sh
 docker exec -i -u dev "$optional_name" bash -s < tests/playwright-functional.sh
 
 # A restart reuses complete installations and clears interrupted downloads.
-docker exec -u root "$optional_name" mkdir -p /opt/.agent-devstation-docker-cli-staging /opt/.agent-devstation-playwright-staging
+docker exec -u root "$optional_name" mkdir -p /opt/sdk/.docker-staging /opt/.agent-devstation-playwright-staging
 before=$(docker logs "$optional_name" 2>&1 | grep -c '^Installing \(node\|Docker CLI\|FFmpeg\|Playwright Chromium\) ')
 docker restart "$optional_name" >/dev/null
 reused=false
 for _ in $(seq 1 60); do
-  if docker logs "$optional_name" 2>&1 | grep '^Found Playwright Chromium .*; already installed$' >/dev/null; then reused=true; break; fi
+  if docker exec "$optional_name" /usr/local/lib/agent-devstation/healthcheck.sh 2>/dev/null; then reused=true; break; fi
   if [[ $(docker inspect -f '{{.State.Running}}' "$optional_name") != true ]]; then docker logs "$optional_name"; exit 1; fi
   sleep 2
 done
@@ -310,7 +360,7 @@ after=$(docker logs "$optional_name" 2>&1 | grep -c '^Installing \(node\|Docker 
 docker logs "$optional_name" 2>&1 | grep '^Found node 26\..*; already installed$' >/dev/null
 docker logs "$optional_name" 2>&1 | grep '^Found FFmpeg .* with H.264/AAC MP4 support; already installed$' >/dev/null
 docker exec -u dev "$optional_name" bash -lc \
-  'test ! -e /opt/.agent-devstation-docker-cli-staging && test ! -e /opt/.agent-devstation-playwright-staging'
+  'test ! -e /opt/sdk/.docker-staging && test ! -e /opt/.agent-devstation-playwright-staging'
 
 # Optional Corepack must not weaken validation of required Node commands.
 # Losing npx still needs a fresh installation on the next startup.
@@ -352,4 +402,8 @@ docker exec -u dev "$optional_name" bash -lc \
   '! command -v ffmpeg && ! command -v ffprobe && find /opt/playwright-browsers -type f -name ffmpeg-linux -executable -print -quit | grep -q .'
 docker exec -u root -e AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED=false "$optional_name" /usr/local/lib/agent-devstation/install-playwright-browser.sh
 docker exec -u dev "$optional_name" bash -lc \
-  '! command -v docker && ! command -v ffmpeg && ! command -v ffprobe && test ! -e /opt/agent-devstation-docker-cli && test -L /opt/playwright-browsers && test -w "$PLAYWRIGHT_BROWSERS_PATH" && test -f "$PLAYWRIGHT_BROWSERS_PATH/project-cache-probe" && test ! -e "$PLAYWRIGHT_BROWSERS_PATH/.agent-devstation-installer"'
+  '! command -v docker && ! command -v ffmpeg && ! command -v ffprobe && test ! -e /opt/sdk/docker && test -L /opt/playwright-browsers && test -w "$PLAYWRIGHT_BROWSERS_PATH" && test -f "$PLAYWRIGHT_BROWSERS_PATH/project-cache-probe" && test ! -e "$PLAYWRIGHT_BROWSERS_PATH/.agent-devstation-installer"'
+
+docker exec -u dev "$optional_name" devstation tools install ffmpeg
+docker exec -i -u dev "$optional_name" bash -s < tests/ffmpeg-functional.sh
+echo 'Agent Devstation smoke suite completed successfully.'

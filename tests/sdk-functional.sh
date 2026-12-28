@@ -17,6 +17,13 @@ fi
 dotnet new console --output "$work/dotnet" --no-restore >/dev/null
 dotnet restore "$work/dotnet" --ignore-failed-sources >/dev/null
 dotnet run --project "$work/dotnet" --no-restore | grep -qx 'Hello, World!'
+(
+  cd "$work/dotnet"
+  echo '{"sdk":{"version":"99.0.100","rollForward":"disable"}}' > global.json
+  # A project may require an unavailable SDK. The workstation still has .NET 10.
+  if dotnet --version >/dev/null 2>&1; then exit 1; fi
+  devstation sdk list | grep -E '^dotnet +10[.]'
+)
 
 printf '%s\n' 'class Smoke { public static void main(String[] args) { System.out.println("java ok"); } }' > "$work/Smoke.java"
 javac "$work/Smoke.java"

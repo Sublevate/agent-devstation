@@ -10,7 +10,14 @@ export GNUPGHOME="$tmp/gnupg"
 mkdir -m 0700 "$GNUPGHOME"
 
 fetch() {
-  curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 "$1" -o "$2"
+  local headers=()
+  if [[ $1 == https://api.github.com/* && -n ${GH_TOKEN:-} ]]; then
+    headers=(-H "Authorization: Bearer $GH_TOKEN")
+  fi
+  curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 "${headers[@]}" "$1" -o "$2" || {
+    echo "Could not fetch $1" >&2
+    return 1
+  }
 }
 
 resolve_apt_version() {
@@ -66,7 +73,9 @@ resolve_apt_version() {
   printf '%s\n' "$latest"
 }
 
-fetch https://releases.openai.com/codex/channels/latest "$tmp/codex.json"
+if ! fetch https://releases.openai.com/codex/channels/latest "$tmp/codex.json"; then
+  fetch https://api.github.com/repos/openai/codex/releases/latest "$tmp/codex.json"
+fi
 codex=$(jq -er '.tag_name | capture("^rust-v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$").version' "$tmp/codex.json")
 
 fetch https://api.github.com/repos/astral-sh/uv/releases/latest "$tmp/uv.json"
@@ -80,5 +89,8 @@ gh=$(resolve_apt_version gh https://cli.github.com/packages/dists/stable \
 claude=$(resolve_apt_version claude-code https://downloads.claude.ai/claude-code/apt/stable/dists/stable \
   https://downloads.claude.ai/keys/claude-code.asc 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE)
 
+# Keep the full set of verified download coordinates in a single Actions output.
+bash "$(dirname "$0")/resolve-tools.sh" > "$tmp/tools"
 printf 'codex=%s\nclaude=%s\ngh=%s\nuv=%s\n' "$codex" "$claude" "$gh" "$uv"
+printf 'kube_tools_b64=%s\n' "$(base64 -w 0 < "$tmp/tools")"
 printf 'Resolved stable built-ins: Codex %s, Claude Code %s, GitHub CLI %s, uv %s\n' "$codex" "$claude" "$gh" "$uv" >&2

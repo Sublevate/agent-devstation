@@ -5,21 +5,14 @@ enabled=${AGENT_DEVSTATION_DOCKER_CLI_ENABLED-false}
 version=29.8.1
 compose_version=5.5.1
 buildx_version=0.37.1
-root=/opt/agent-devstation-docker-cli
-stage=/opt/.agent-devstation-docker-cli-staging
-plugin_dir=/usr/local/libexec/docker/cli-plugins
-
-unlink_tools() {
-  rm -f /usr/local/bin/docker "$plugin_dir/docker-compose" "$plugin_dir/docker-buildx"
-}
-
+root=/opt/sdk/docker
+stage=/opt/sdk/.docker-staging
 if [[ -e "$stage" || -L "$stage" ]]; then
   echo 'Removing incomplete Docker CLI download'
   rm -rf -- "$stage"
 fi
 
 if [[ "$enabled" == false ]]; then
-  unlink_tools
   rm -rf -- "$root" "$stage"
   echo 'Docker CLI disabled; not installed'
   exit 0
@@ -66,10 +59,6 @@ else
   mv "$stage/release" "$root"
 fi
 
-mkdir -p "$plugin_dir"
-ln -sfn "$root/docker" /usr/local/bin/docker
-ln -sfn "$root/docker-compose" "$plugin_dir/docker-compose"
-ln -sfn "$root/docker-buildx" "$plugin_dir/docker-buildx"
 docker --version
 docker compose version
 docker buildx version

@@ -25,34 +25,41 @@ if [[ -f "$version_file" && "$(< "$version_file")" == "$version" && -x "$editor_
   exit 0
 fi
 
-if [[ -e "$root" || -L "$root" ]]; then
-  if [[ -f "$version_file" ]]; then
-    echo "Uninstalling code-server $(< "$version_file") (requested $version)"
-  else
-    echo 'Removing incomplete code-server installation'
-  fi
-  rm -rf -- "$root"
-fi
-rm -f -- /usr/local/bin/code-server
-
 arch=$(dpkg --print-architecture)
 case "$arch" in
-  amd64|arm64) ;;
+  amd64) sha256=5d63f26c5dabc2acd29610b9b27f413b016aa67019e2cfcdf54031625e18f535 ;;
+  arm64) sha256=fbebf4b18e97a5a48b7b105be0161d411e54ccfb53a1ffb1673c16518024fa30 ;;
   *) echo "Unsupported code-server architecture: $arch" >&2; exit 1 ;;
 esac
 
 mkdir "$stage"
 trap 'rm -rf -- "$stage"' EXIT
 echo "Installing code-server $version"
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-  "https://github.com/coder/code-server/releases/download/v${version}/code-server-${version}-linux-${arch}.tar.gz" \
-  -o "$stage/code-server.tar.gz"
+url="https://github.com/coder/code-server/releases/download/v${version}/code-server-${version}-linux-${arch}.tar.gz"
+archive="$stage/code-server.tar.gz"
+# Fresh curl invocations can resume a partial archive after a broken connection.
+# Retry the original URL so GitHub issues a fresh redirect each time.
+options=()
+for attempt in {1..6}; do
+  if curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 45 "${options[@]}" -o "$archive" "$url"; then
+    if printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check; then break; fi
+    rm -f -- "$archive"
+  else
+    case $? in
+      22|33|36) rm -f -- "$archive" ;; # HTTP error or server refused a range.
+    esac
+  fi
+  (( attempt < 6 )) || { echo "Could not download and verify code-server $version" >&2; exit 1; }
+  options=(--http1.1 --continue-at -)
+  sleep 2
+done
 mkdir "$stage/release"
-tar -xzf "$stage/code-server.tar.gz" --strip-components=1 -C "$stage/release"
+tar -xzf "$archive" --strip-components=1 -C "$stage/release"
 [[ -x "$stage/release/bin/code-server" ]] || { echo 'code-server archive has no executable' >&2; exit 1; }
 installed=$(installed_version "$stage/release/bin/code-server")
 [[ "$installed" == "$version" ]] || { echo "Unexpected code-server version: $installed" >&2; exit 1; }
+printf '%s\n' "$version" > "$stage/release/.agent-devstation-version"
+rm -rf -- "$root"
 mv "$stage/release" "$root"
-printf '%s\n' "$version" > "$version_file"
 ln -sfn "$editor_bin" /usr/local/bin/code-server
 echo "code-server $version ready"

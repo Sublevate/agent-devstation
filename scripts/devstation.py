@@ -1,0 +1,337 @@
+#!/opt/devstation/bin/python -I
+"""Single-user DevStation diagnostics and Remote Control recovery."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import unix_connect
+
+home = Path.home()
+codex = Path(os.environ.get("CODEX_HOME", home / ".codex"))
+intent = codex / ".agent-devstation-remote-control-enabled"
+socket = codex / "app-server-control/app-server-control.sock"
+heartbeat = Path("/run/agent-devstation/monitor/heartbeat")
+lib = Path("/usr/local/lib/agent-devstation")
+cluster_tools = "kubectl helm kustomize kubectx kubens argocd talosctl yq jq".split()
+usage = {
+    "status": "status",
+    "doctor": "doctor",
+    "cleanup": "cleanup",
+    "sdk": "sdk list | install NAME VERSION | remove NAME | reset NAME\n"
+           "               NAME = python, node, dotnet, java, go, rust",
+    "tools": "tools list | install docker|ffmpeg",
+    "codex": "codex status | start | stop | restart",
+    "claude": "claude status",
+    "update": "update [--check]",
+    "repos": "repos [list] [--paths]                (alias: devstation projects)\n"
+             "devstation repos clone URL|OWNER/REPO [NAME]\n"
+             "devstation repos open NAME [COMMAND ...]\n"
+             "devstation repos path NAME",
+    "worktree": "worktree REPO BRANCH",
+    "validate": "validate CHART [helm flags...]",
+    "checkpoint": "checkpoint PROJECT SUMMARY",
+    "resume": "resume [PROJECT]",
+    "verify": "verify PROJECT OWNER/REPO PR ARGO_APP NAMESPACE DEPLOYMENT HTTPS_URL",
+    "retry": "retry PROJECT",
+}
+
+
+def remote_status():
+    try:
+        if not socket.is_socket():
+            return "offline"
+        with unix_connect(str(socket), open_timeout=3, close_timeout=1) as client:
+            client.send(json.dumps({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "devstation", "version": "1.0"},
+                "capabilities": {"experimentalApi": True}}}))
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                reply = json.loads(client.recv(timeout=3))
+                if "error" in reply:
+                    return "unknown"
+                if reply.get("id") == 1:
+                    client.send(json.dumps({"method": "initialized"}))
+                    client.send(json.dumps({"method": "remoteControl/status/read", "id": 2}))
+                elif reply.get("id") == 2:
+                    status = reply["result"]["status"]
+                    return status if status in ("connected", "connecting", "disabled", "errored") else "unknown"
+    except ConnectionRefusedError:
+        return "offline"
+    except (OSError, WebSocketException, ValueError, KeyError, TypeError, AttributeError):
+        return "unknown"
+    return "unknown"
+
+
+def check(*command, timeout=10):
+    try:
+        return subprocess.run(command, timeout=timeout, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def volumes():
+    for label, path in [("home", home), ("workspaces", home / "workspaces"),
+                        ("cache", Path("/var/cache/devstation")), ("tmp", Path("/tmp"))]:
+        if path.is_dir():
+            usage = shutil.disk_usage(path)
+            yield label, usage.used / max(1, usage.used + usage.free)
+
+
+def sandbox():
+    return check("codex", "sandbox", "-c", 'sandbox_mode="read-only"', "/bin/true")
+
+
+def doctor():
+    status = remote_status()
+    print("Remote Control", status, "(requested)" if intent.exists() else "(optional)")
+    good = not intent.exists() or status == "connected"
+    for label, ratio in volumes():
+        print(f"{label:20} {ratio:.0%} used")
+        good &= ratio < 0.9
+    checks = {"Codex sandbox": sandbox(), "GitHub": check("gh", "auth", "status"),
+              "Toolchain": all(shutil.which(x) for x in cluster_tools)}
+    if os.getenv("KUBECONFIG") or (home / ".kube/config").exists():
+        checks["Kubernetes"] = check("kubectl", "--request-timeout=5s", "get", "--raw=/version")
+    for name in ("node", "pnpm", "python3", "uv", "gh"):
+        print(f"{name:20}", shutil.which(name) or "missing")
+    for label, passed in checks.items():
+        print(f"{label:20}", "OK" if passed else "FAILED")
+    print("Checkpoints", home / ".local/state/devstation")
+    return int(not (good and all(checks.values())))
+
+
+def recover():
+    # Invoke the native start so a concurrent user stop cannot recreate the intent file.
+    native = "/opt/codex/packages/standalone/current/bin/codex"
+    try:
+        result = subprocess.run([native, "remote-control", "start"], capture_output=True,
+                                text=True, timeout=45, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return "runtime"
+    if result.returncode == 0:
+        return "started"
+    message = (result.stdout + result.stderr).lower()
+    for category, terms in {"quota": ("usage limit", "rate limit", "429"),
+                            "authentication": ("login", "sign in", "unauthorized", "401"),
+                            "storage": ("no space left", "disk full"),
+                            "sandbox": ("bubblewrap", "user namespaces")}.items():
+        if any(term in message for term in terms):
+            return category
+    return "runtime"
+
+
+def monitor():
+    failures = 0
+    previous = None
+    misses = 0
+    next_retry = 0
+    while True:
+        now = time.monotonic()
+        heartbeat.touch()
+        wanted = intent.exists()
+        status = remote_status()
+        if status != previous:
+            print("Remote Control", status, flush=True)
+            previous = status
+        misses = misses + 1 if wanted and status in ("offline", "errored", "disabled") else 0
+        if not wanted or status == "connected":
+            failures = next_retry = 0
+        elif misses >= 2 and now >= next_retry and intent.exists():
+            result = recover()
+            failures += 1
+            delay = min(1800, 30 * 2 ** min(failures, 6))
+            if result in ("authentication", "quota"):
+                delay = 1800
+            next_retry = time.monotonic() + delay
+            print(f"Remote recovery {result}, next retry in {delay}s if needed", flush=True)
+        time.sleep(30)
+
+
+def run(*command, timeout=None):
+    try:
+        return subprocess.run(command, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        print(f"{command[0]} timed out", file=sys.stderr)
+        return 124
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+
+def codex_status():
+    run("codex", "--version")
+    print("Remote Control", remote_status(), "(requested)" if intent.exists() else "(optional)")
+
+
+def checkouts(root):
+    # A checkout is one project. Stop at its root instead of scanning its files.
+    # Linked worktrees have a .git file rather than a directory.
+    for directory, dirs, files in os.walk(root):
+        folder = Path(directory)
+        if folder != root and (".git" in dirs or ".git" in files):
+            dirs.clear()
+            name = str(folder.relative_to(root))
+            if name.isprintable() and check("git", "-C", folder, "rev-parse", "--show-toplevel"):
+                yield name, folder
+        else:
+            dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".venv", "lost+found")]
+
+
+def repos(args):
+    parser = argparse.ArgumentParser(prog="devstation repos", description="Manage Git checkouts in ~/workspaces.")
+    parser.add_argument("--paths", action="store_true", help="Print only absolute paths")
+    commands = parser.add_subparsers(dest="action")
+    listing = commands.add_parser("list", help="List checkout names and absolute paths")
+    listing.add_argument("--paths", action="store_true", default=argparse.SUPPRESS,
+                         help="Print only absolute paths")
+    clone = commands.add_parser("clone", help="Clone a Git URL or GitHub OWNER/REPO")
+    clone.add_argument("source")
+    clone.add_argument("name", nargs="?", help="Override the folder name")
+    path = commands.add_parser("path", help="Print one checkout's absolute path")
+    path.add_argument("name")
+    launch = commands.add_parser("open", help="Start a shell or command in a checkout")
+    launch.add_argument("name")
+    launch.add_argument("command", nargs=argparse.REMAINDER)
+    options = parser.parse_args(args)
+    root = home / "workspaces"
+
+    if options.action == "clone":
+        source = options.source.rstrip("/")
+        if re.fullmatch(r"[\w-]+/[\w.-]+", source):
+            source = f"https://github.com/{source.removesuffix('.git')}.git"
+        name = options.name if options.name is not None else source.rsplit("/", 1)[-1].removesuffix(".git")
+        if (not name.isprintable() or not name.strip() or "/" in name or name.startswith("-")
+                or name in (".", "..", ".git", ".worktrees", "node_modules", ".venv", "lost+found")):
+            parser.error("Choose a single folder name under ~/workspaces.")
+        folder = root / name
+        # Reserve the name even for Git, which otherwise accepts an existing empty folder.
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            parser.error(f"{folder} already exists. Choose another name.")
+        except OSError as exc:
+            parser.error(str(exc))
+        result = run("git", "clone", "--", source, folder)
+        if result:
+            try:
+                folder.rmdir()  # Never delete files left by a partial checkout.
+            except OSError:
+                pass
+            return result
+        print(folder)
+        return 0
+
+    folders = dict(sorted(checkouts(root), key=lambda item: item[0].casefold()))
+    if options.action in (None, "list"):
+        if options.paths:
+            for folder in folders.values():
+                print(folder)
+        elif not folders:
+            print("No repositories yet. Run devstation repos clone OWNER/REPO.")
+        else:
+            width = max(len("REPO"), max(map(len, folders)))
+            print(f"{'REPO':<{width}}  PATH")
+            for name, folder in folders.items():
+                print(f"{name:<{width}}  {folder}")
+        return 0
+
+    folder = folders.get(options.name)
+    if folder is None:
+        parser.error(f"No checkout named {options.name}. Run devstation repos to list them.")
+    if options.action == "path":
+        print(folder)
+        return 0
+    command = options.command or ["bash"]
+    try:
+        os.chdir(folder)
+        os.environ["PWD"] = str(folder)
+        os.execvp(command[0], command)
+    except OSError as exc:
+        parser.error(str(exc))
+
+
+def main(args):
+    if args and args[0] == "help":
+        args = [*args[1:], "--help"]
+    if not args or args in (["--help"], ["-h"]):
+        for line in usage.values():
+            print("devstation", line)
+        print("\nRun devstation COMMAND --help for command usage.")
+        return 0
+    # Let argparse handle repo help. A flag after 'open NAME' belongs to the launched program.
+    if args and args[0] in ("repos", "projects"):
+        return repos(args[1:])
+    if args[0] in usage and any(arg in ("--help", "-h") for arg in args[1:]):
+        print("devstation", usage[args[0]])
+        return 0
+    if args == ["monitor"]:
+        return monitor()
+    if args == ["doctor"]:
+        return doctor()
+    if args == ["status"]:
+        print("Workstation", "ready" if check(lib / "healthcheck.sh", "--live") else "not ready")
+        print("Editor", "enabled" if shutil.which("code-server") else "off")
+        codex_status()
+        run("claude", "--version")
+        return run(lib / "install-sdks.sh", "list")
+    if len(args) >= 2 and args[0] == "sdk" and args[1] in ("list", "install", "remove", "reset"):
+        return run(lib / "install-sdks.sh", *args[1:])
+    if args == ["tools", "list"]:
+        for name in [*cluster_tools, "docker", "ffmpeg", "ffprobe", "gh", "uv", "code-server",
+                     "dig", "ip", "nc", "openssl", "envsubst", "file", "lsof", "strace",
+                     "magick", "pdfinfo", "tini"]:
+            print(f"{name:16}", shutil.which(name) or "off")
+        return 0
+    if args == ["tools", "install", "ffmpeg"]:
+        return run(lib / "install-ffmpeg.sh", "--enable-user")
+    if args == ["tools", "install", "docker"]:
+        return run("env", "AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true", lib / "install-docker-cli.sh")
+    if args == ["codex", "status"]:
+        codex_status()
+        return 0
+    if len(args) == 2 and args[0] == "codex" and args[1] in ("start", "stop", "restart"):
+        if args[1] == "restart" and remote_status() != "offline":
+            result = run("codex", "remote-control", "stop", timeout=60)
+            if result:
+                return result
+        action = "stop" if args[1] == "stop" else "start"
+        return run("codex", "remote-control", action, timeout=60)
+    if args == ["claude", "status"]:
+        run("claude", "--version")
+        return run("claude", "auth", "status", timeout=15)
+    if args == ["cleanup"]:
+        return run(lib / "cleanup-codex-packages.sh", "--once") or run(lib / "maintenance.sh", "--once")
+    if args in (["update"], ["update", "--check"]):
+        # The deployment owns the image. Never mount a Docker socket or edit the cluster.
+        if args == ["update"]:
+            result = run(lib / "install-sdks.sh", "update")
+            if result:
+                return result
+        print("Image revision", os.getenv("DEVSTATION_REVISION", "local build"))
+        print("Use docker compose up -d on the host or upgrade the Helm release to update the image.")
+        try:
+            with urlopen("https://api.github.com/repos/Sublevate/agent-devstation/commits/main", timeout=15) as response:
+                upstream = json.load(response)["sha"]
+        except (OSError, KeyError, ValueError) as error:
+            print(f"Could not check upstream revision: {error}", file=sys.stderr)
+            return 1
+        print("Upstream main", upstream)
+        return 0
+    return run(lib / "gitops.sh", *args)
+
+
+if __name__ == "__main__":
+    if os.geteuid() == 0:
+        os.execv("/usr/sbin/gosu" if Path("/usr/sbin/gosu").exists() else "/usr/bin/gosu",
+                 ["gosu", "dev", "/usr/local/bin/devstation", *sys.argv[1:]])
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.exit(main(sys.argv[1:]))

@@ -13,7 +13,15 @@ Start with the [README](../README.md) and copy the complete [compose.yaml](../co
 
 Set `AGENT_DEVSTATION_TAG=nightly` in an optional `.env` to use a new merged change before the next release. `pull_policy: always` checks GHCR on every `docker compose up -d`. Release tags promote an already tested `main` image; they do not rebuild it. If an anonymous pull is denied, the GHCR package may need its visibility set to **Public**.
 
-Every full CI or nightly workflow checks the stable versions of Codex, Claude Code, GitHub CLI, and `uv`, then installs those exact versions on AMD64 and ARM64. Claude Code and GitHub CLI use the newest version available for both architectures in their signed stable APT repositories.
+Each full CI or nightly workflow selects the latest stable versions of Codex, Claude Code, GitHub CLI, `uv`, kubectl, Helm, Argo CD, talosctl, yq, kubectx, kubens and Kustomize once for both AMD64 and ARM64. Claude Code and GitHub CLI use the newest version available for both architectures in their signed stable APT repositories. The Kubernetes tools use upstream stable releases and SHA-256 checksums. If either architecture lacks a required download or checksum, resolution fails before either image builds.
+
+Open the workflow run's **Artifacts** section and download `build-versions-linux-amd64` or `build-versions-linux-arm64`. Each JSON report records the source revision, platform, versions of the twelve tools and FFmpeg, plus download URLs and SHA-256 checksums for the eight Kubernetes tools. The report stays in the image when it is promoted to a release. To inspect it in the container, run
+
+```sh
+jq .versions /usr/local/share/devstation/build-versions.json
+```
+
+The report describes the built image. SDKs and optional clients installed at startup can change independently. Check those with `devstation sdk list` and `devstation tools list`. Local Docker builds resolve Kubernetes tools when the installer layer runs. Use `docker build --pull --no-cache -t agent-devstation:local .` to refresh everything locally.
 
 Nightly publishing pulls the current Ubuntu 26.04 base and repeats package installation without using cached layers, applying available Ubuntu package upgrades. Pull-request builds can reuse cache. Nightly runs on a `main` push, a manual run, or a full workflow rerun; there is no scheduled updater. Releases continue promoting the tested nightly image.
 
@@ -32,7 +40,7 @@ Manual publishing runs are restricted to `main` and become available once these 
 
 The linked [compose.yaml](../compose.yaml) is the complete one-file example. It mounts host `./workspaces` at `/home/dev/workspaces` inside the container and a named volume at `/home/dev` for logins and settings. This puts projects under the phone folder picker's starting home folder. Both agents and the optional editor see the same files and SDKs. `hostname` makes the shell prompt show `dev@agent-devspace`, while `container_name` names the Docker container `agent-devspace`. The Compose service remains `agent-devstation` for `docker compose exec`. A fixed container name allows only one instance with that name per Docker host; change or remove it for another instance. Do not use `docker compose down -v` unless you want to delete the home volume.
 
-`init: true` forwards stop signals and reaps child processes. `stdin_open` and `tty` are unnecessary because `docker compose exec` provides a terminal. On Linux, set `AGENT_DEVSTATION_UID` and `AGENT_DEVSTATION_GID` to the owner of your project files if they differ from `1000:1000`. The image repairs an empty root-owned `./workspaces` bind mount; it will not change a nonempty project's ownership. The container does not mount the Docker socket or use `privileged: true`.
+The image uses Tini to forward stop signals to the process group and reap child processes. `stdin_open` and `tty` are unnecessary because `docker compose exec` provides a terminal. On Linux, set `AGENT_DEVSTATION_UID` and `AGENT_DEVSTATION_GID` to the owner of your project files if they differ from `1000:1000`. The image repairs an empty root-owned `./workspaces` bind mount; it will not change a nonempty project's ownership. The container does not mount the Docker socket or use `privileged: true`.
 
 ### Docker client tools
 
@@ -67,9 +75,9 @@ docker info
 
 ### FFmpeg
 
-Set `AGENT_DEVSTATION_FFMPEG_ENABLED=true` in Compose to install Ubuntu's FFmpeg package at startup. It provides both `ffmpeg` and `ffprobe`. Startup verifies the installation by encoding and inspecting an MP4 file with H.264 video through `libx264` and AAC audio, so a container does not become ready with an incompatible installation.
+The image includes Ubuntu’s full FFmpeg package with `ffmpeg` and `ffprobe`. It is enabled by default. Startup verifies the installation by encoding and inspecting an MP4 file with H.264 video through `libx264` and AAC audio, so a container does not become ready with an incompatible installation.
 
-This option defaults to false and does not add FFmpeg to the published image. A normal restart reuses the installed package; recreating the container downloads it again. Disabling the option removes the `ffmpeg` package, while libraries that APT installed as dependencies remain until the disposable container is recreated. Startup resumes pending package configuration before installing or removing FFmpeg. Ubuntu supplies the package for every architecture supported by Agent Devstation and provides updates through its normal package repositories.
+Set `AGENT_DEVSTATION_FFMPEG_ENABLED=false` to remove the package at startup. Its libraries remain in the image. Run `devstation tools install ffmpeg` to re-enable the binaries for this session. Startup repairs interrupted package operations before installation or removal.
 
 Shared Playwright Chromium continues to download and use its own limited FFmpeg helper for browser recording when `AGENT_DEVSTATION_FFMPEG_ENABLED=false`. That private executable stays under `/opt/playwright-browsers`, is not on `PATH`, does not include `ffprobe`, and is not a general replacement for the full package. It is downloaded only when shared Playwright Chromium is enabled. Enabling full FFmpeg leaves the Playwright-managed helper intact because Playwright expects its matching browser tool revision.
 
@@ -106,7 +114,7 @@ Replace `project` with your project directory. Codex can access all files availa
 
 ### Codex sandboxed setup
 
-For Codex's normal sandbox and phone Remote Control, uncomment `security_opt` in `compose.yaml` and run `docker compose up -d`. Those options disable Docker's seccomp and container AppArmor filters for this service. The image includes `bubblewrap`; check whether your Docker host permits its sandbox:
+Save [seccomp.sh](../scripts/seccomp.sh) beside Compose and run `bash seccomp.sh > devstation.json` on the Docker host. It checks a pinned Moby profile and generates a seccomp policy with the extra namespace and mount operations required by bubblewrap. To generate for a different host, pass `amd64` or `arm64`. Uncomment the `security_opt` block in Compose and run `docker compose up -d`. This setup also disables the container AppArmor filter for this service. Check the sandbox inside the container.
 
 ```sh
 docker compose exec -u dev agent-devstation codex sandbox -c 'sandbox_mode="read-only"' /bin/sh -lc 'cd "$HOME" && pwd -P'
@@ -159,9 +167,19 @@ Compose defaults to Python `3.14` and Node.js `24`; .NET, Java, Go, and Rust are
 
 Use numbers only: `24` follows the latest Node 24 release, `3.13` follows Python 3.13 patches, and `24.0.1` pins that exact Node release. `.x` is not accepted. Java also supports four-part versions; Rust `1` follows its stable channel. An unavailable version fails startup.
 
-Node installs include `node`, `npm`, and `npx`. [Node 25 and later no longer bundle Corepack](https://nodejs.org/en/blog/release/v25.0.0); install it separately if your project needs it.
+Node installs include `node`, `npm`, `npx` and pnpm. The [devstation CLI](cli.md) can override individual SDK selectors until you reset them. [Node 25 and later no longer bundle Corepack](https://nodejs.org/en/blog/release/v25.0.0); install it separately if your project needs it.
 
 Run `docker compose up -d` after changing a selection. Compose recreates the container, then startup installs the selected SDKs under `/opt/sdk` and removes unselected ones. A normal restart reuses them. Startup logs say what was installed, reused, or removed. SDK commands and variables such as `JAVA_HOME` and `DOTNET_ROOT` work in agent shells and the editor terminal. Codex, Claude Code, and GitHub CLI are included independently of SDK choices.
+
+## Health and maintenance
+
+The [CLI](cli.md) and Docker health check report local readiness after startup completes and the monitor starts. Liveness checks require a heartbeat within three minutes and a successful local editor health check when enabled. Remote outages do not fail the health check.
+
+The monitor reads Codex Remote Control state every 30 seconds. Two consecutive offline, disabled or errored results trigger recovery for opted-in sessions. Retries back off from one to thirty minutes. Authentication and quota failures wait thirty minutes. Unknown protocol responses suppress restarts. On startup, resuming Remote Control has a 60-second timeout.
+
+At startup and hourly, a cleanup job checks the installer lock and preserves the current Codex daemon, rollback history, active executables and the two newest other releases. Set `AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS` to change retention or `AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS=0` to disable automatic package cleanup. The home volume stores sign-ins, SDK overrides and checkpoints.
+
+A separate mount at `/var/cache/devstation` enables daily npm verification, pnpm and uv pruning, and removal of old pip HTTP downloads and npm logs. `DEVSTATION_CACHE_DAYS` defaults to 14 for the age-based cleanup. The cache job skips systems without this dedicated mount.
 
 ## Authentication
 
@@ -198,7 +216,7 @@ After a successful `start`, the home volume remembers the choice and resumes Rem
 
 ## Browser editor
 
-Set `AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true` and a strong `AGENT_DEVSTATION_VSCODE_PASSWORD` in `.env`, then run `docker compose up -d`. The image downloads code-server on first use; turning the editor off and recreating removes it. Its login page is separate from agent accounts. It opens `/home/dev/workspaces` and its terminal has the selected SDKs.
+Set `AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true` and a strong `AGENT_DEVSTATION_VSCODE_PASSWORD` in `.env`, then run `docker compose up -d`. The image downloads code-server on first use and verifies its architecture-specific SHA-256 checksum before extraction. Turning the editor off and recreating removes it. Its login page is separate from agent accounts. It opens `/home/dev/workspaces` and its terminal has the selected SDKs.
 
 Container port **8080** serves only the editor. For local access, uncomment the loopback port mapping in Compose. For remote access, configure your reverse proxy to reach `agent-devstation:8080` on a shared network, with TLS, proxy authentication, and WebSocket support. Keep code-server's own password enabled. Do not expose an agent protocol port or mount the Docker socket.
 

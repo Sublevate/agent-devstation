@@ -18,6 +18,9 @@ env:
   IMAGE: ghcr.io/sublevate/agent-devstation
   SOURCE_SHA: ${{ github.sha }}
   SOURCE_RUN_NUMBER: ${{ github.run_number }}
+  # A retry must reuse its own successful architecture, even if a different
+  # run has since rebuilt the same commit with newer dependencies.
+  PLATFORM_TAG_PREFIX: nightly-${{ github.sha }}-${{ github.run_id }}
 
 jobs:
   image-versions:
@@ -30,11 +33,14 @@ jobs:
       claude: ${{ steps.resolve.outputs.claude }}
       gh: ${{ steps.resolve.outputs.gh }}
       uv: ${{ steps.resolve.outputs.uv }}
+      kube_tools_b64: ${{ steps.resolve.outputs.kube_tools_b64 }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE_SHA }}
       - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/resolve-image-versions.sh >> "$GITHUB_OUTPUT"
 
   build:
@@ -74,20 +80,32 @@ jobs:
           # Refresh the Ubuntu base and every package installation when publishing.
           pull: true
           no-cache: true
-          tags: ${{ env.IMAGE }}:nightly-${{ env.SOURCE_SHA }}-${{ matrix.arch }}
+          tags: ${{ env.IMAGE }}:${{ env.PLATFORM_TAG_PREFIX }}-${{ matrix.arch }}
           build-args: |
+            SOURCE_SHA=${{ github.sha }}
             CODEX_VERSION=${{ needs.image-versions.outputs.codex }}
             CLAUDE_VERSION=${{ needs.image-versions.outputs.claude }}
             GH_VERSION=${{ needs.image-versions.outputs.gh }}
             UV_VERSION=${{ needs.image-versions.outputs.uv }}
+            KUBE_TOOLS_B64=${{ needs.image-versions.outputs.kube_tools_b64 }}
           cache-to: type=gha,scope=agent-devstation-${{ matrix.arch }},mode=min,ignore-error=true
-      - name: Smoke-test the pushed architecture image
+      - name: Export versions from the pushed image
         run: |
-          image="${IMAGE}:nightly-${SOURCE_SHA}-${{ matrix.arch }}"
+          image="${IMAGE}:${PLATFORM_TAG_PREFIX}-${{ matrix.arch }}"
           docker pull "$image"
-          IMAGE="$image" bash tests/smoke.sh
+          docker run --rm --entrypoint cat "$image" /usr/local/share/devstation/build-versions.json > build-versions-linux-${{ matrix.arch }}.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-versions-linux-${{ matrix.arch }}
+          path: build-versions-linux-${{ matrix.arch }}.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Smoke-test the pushed architecture image
+        run: IMAGE="${IMAGE}:${PLATFORM_TAG_PREFIX}-${{ matrix.arch }}" bash tests/smoke.sh
 
   manifest:
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     needs: build
     runs-on: ubuntu-26.04
     steps:
@@ -98,12 +116,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish and verify nightly multi-platform tags
+        id: publish
         run: |
           docker buildx imagetools create \
+            --metadata-file "$RUNNER_TEMP/index.json" \
             --tag "${IMAGE}:nightly-${SOURCE_SHA}" \
             --annotation "index:io.github.sublevate.agent-devstation.publish-run-number=${SOURCE_RUN_NUMBER}" \
-            "${IMAGE}:nightly-${SOURCE_SHA}-amd64" \
-            "${IMAGE}:nightly-${SOURCE_SHA}-arm64"
+            "${IMAGE}:${PLATFORM_TAG_PREFIX}-amd64" \
+            "${IMAGE}:${PLATFORM_TAG_PREFIX}-arm64"
           docker buildx imagetools inspect --raw "${IMAGE}:nightly-${SOURCE_SHA}" \
             | jq -e --arg run "$SOURCE_RUN_NUMBER" '([.manifests[].platform | select(.os == "linux") | .architecture] | sort) == ["amd64", "arm64"] and .annotations["io.github.sublevate.agent-devstation.publish-run-number"] == $run'
           nightly_run=0
@@ -122,3 +142,62 @@ jobs:
             docker buildx imagetools inspect --raw "${IMAGE}:nightly" \
               | jq -e --arg run "$SOURCE_RUN_NUMBER" '.annotations["io.github.sublevate.agent-devstation.publish-run-number"] == $run'
           fi
+          jq -er '"digest=" + ."containerimage.descriptor".digest' "$RUNNER_TEMP/index.json" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: manifest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sign and verify the immutable image
+        env:
+          DIGEST: ${{ needs.manifest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          ref="$IMAGE@$DIGEST"
+          cosign sign --yes "$ref"
+          cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref"
+
+  scan-image:
+    needs: manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Scan immutable image for fixable vulnerabilities
+        env:
+          DIGEST: ${{ needs.manifest.outputs.digest }}
+        run: bash scripts/scan-images.sh published "${{ matrix.arch }}" "$DIGEST"
+        id: scan
+        continue-on-error: true
+      - if: steps.scan.outcome == 'failure'
+        run: echo "::warning::Image scan incomplete. Check the Trivy logs."

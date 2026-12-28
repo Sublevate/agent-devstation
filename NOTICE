@@ -3,5 +3,9 @@ Copyright 2026 Agent Devstation contributors
 
 Original project code is licensed under the Apache License, Version 2.0.
 Codex, Claude Code, code-server, Docker CLI, Docker Compose, Docker Buildx,
-FFmpeg, Playwright, Chromium, and optional SDKs are separate upstream software
+FFmpeg, Playwright, Chromium, Kubernetes tools, system utilities and optional SDKs are separate upstream software
 with their own licenses and terms.
+
+The CLI, Kubernetes chart, maintenance scripts, publishing checks and tests
+include adaptations from Chazler/agent-devstation (Joeri Berman and
+contributors), through commit 41a819f, under Apache License 2.0.
