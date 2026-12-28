@@ -1,0 +1,25 @@
+{{- if .Values.editor.enabled }}
+{{- $name := include "agent-devstation.fullname" . }}
+{{- if regexMatch "^[0-9]" $name }}
+{{- $name = printf "svc-%s" $name }}
+{{- end }}
+{{- if or (ne $name .Release.Name) (contains "." $name) }}
+{{- /* Keep 123 distinct from svc-123 and team.dev distinct from team-dev. */}}
+{{- $name = printf "%s-%s" ($name | replace "." "-" | trunc 54) (.Release.Name | sha256sum | trunc 8) }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "agent-devstation.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "agent-devstation.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

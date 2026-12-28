@@ -4,7 +4,7 @@ Describe the change and why it helps users.
 
 ## Verification
 
-- [ ] `docker compose config -q`
+- [ ] `AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE=UTC docker compose config -q`
 - [ ] Image build (state architecture)
 - [ ] SDK and editor smoke tests, if relevant
 - [ ] Manual account or phone tests, if relevant (state what remains)

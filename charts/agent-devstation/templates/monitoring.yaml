@@ -1,0 +1,106 @@
+{{- $monitoring := .Values.monitoring | default dict }}
+{{- $scope := include "agent-devstation.metricsSelector" . }}
+{{- $labels := include "agent-devstation.labels" . | fromYaml }}
+{{- range $name, $value := $monitoring.labels }}
+{{- if and (eq $name "app.kubernetes.io/managed-by") (ne (toString $value) $.Release.Service) }}
+{{- fail "monitoring.labels cannot override app.kubernetes.io/managed-by" }}
+{{- end }}
+{{- $_ := set $labels $name (toString $value) }}
+{{- end }}
+{{- if and $monitoring.podMonitor $monitoring.podMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "agent-devstation.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "agent-devstation.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      relabelings:
+        - targetLabel: devstation_release
+          replacement: {{ .Release.Name | quote }}
+{{- end }}
+{{- if and $monitoring.prometheusRule $monitoring.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "agent-devstation.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  groups:
+    - name: {{ .Release.Name }}.health
+      rules:
+        - alert: DevStationStorageWarning
+          expr: devstation_storage_used_ratio{ {{ $scope }} } >= 0.75
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ .Release.Name }} {{ "{{ $labels.volume }}" }} storage is at least 75% full'
+        - alert: DevStationStorageCritical
+          expr: devstation_storage_used_ratio{ {{ $scope }} } >= 0.90
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: '{{ .Release.Name }} {{ "{{ $labels.volume }}" }} storage is at least 90% full'
+        - alert: DevStationStorageProbeFailed
+          expr: devstation_storage_probe_error{ {{ $scope }} } == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ .Release.Name }} cannot measure {{ "{{ $labels.volume }}" }} storage'
+        - alert: DevStationDisconnected
+          expr: |
+            devstation_remote_requested{ {{ $scope }} } == 1
+            and devstation_remote_connected{ {{ $scope }} } == 0
+            unless devstation_remote_probe_error{ {{ $scope }} } == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} Remote Control is requested but disconnected
+        - alert: DevStationRemoteProbeFailed
+          expr: |
+            devstation_remote_requested{ {{ $scope }} } == 1
+            and devstation_remote_probe_error{ {{ $scope }} } == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} cannot determine Remote Control status
+        - alert: DevStationRecoveryFailing
+          expr: devstation_consecutive_retries{ {{ $scope }} } >= 3
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} has made at least three consecutive recovery attempts
+        - alert: DevStationSandboxUnavailable
+          expr: devstation_sandbox_ready{ {{ $scope }} } == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} Codex sandbox check failed
+        - alert: DevStationMonitorMissing
+          expr: |
+            absent(devstation_monitor_timestamp_seconds{ {{ $scope }} })
+            or time() - max by (namespace, devstation_release) (devstation_monitor_timestamp_seconds{ {{ $scope }} }) > 180
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} monitor heartbeat is missing or stale
+{{- end }}

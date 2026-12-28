@@ -5,8 +5,24 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
+  package-and-chart-tests:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash tests/codex-package-cleanup.sh
+      - run: bash tests/docker-image-cleanup.sh
+      - run: python3 tests/editor-download.py
+      - run: bash tests/scan-summary.sh
+      - run: bash tests/publish-nightly.sh
+      - run: bash tests/publish-release.sh
+      - run: bash tests/gitops.sh
+      - uses: azure/setup-helm@v4
+      - run: bash tests/helm-chart.sh
+      - run: bash tests/monitoring-rules.sh
+
   image-versions:
     runs-on: ubuntu-26.04
     outputs:
@@ -14,9 +30,13 @@ jobs:
       claude: ${{ steps.resolve.outputs.claude }}
       gh: ${{ steps.resolve.outputs.gh }}
       uv: ${{ steps.resolve.outputs.uv }}
+      kube_tools_b64: ${{ steps.resolve.outputs.kube_tools_b64 }}
+      editor_b64: ${{ steps.resolve.outputs.editor_b64 }}
     steps:
       - uses: actions/checkout@v7
       - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash tests/resolve-image-versions.sh >> "$GITHUB_OUTPUT"
 
   image-and-sdk-smoke:
@@ -26,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - run: docker compose config -q
+      - run: AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE=UTC docker compose config -q
       - name: Load bubblewrap AppArmor profile
         run: |
           test -f /etc/apparmor.d/bwrap-userns-restrict
@@ -43,9 +63,36 @@ jobs:
             CLAUDE_VERSION=${{ needs.image-versions.outputs.claude }}
             GH_VERSION=${{ needs.image-versions.outputs.gh }}
             UV_VERSION=${{ needs.image-versions.outputs.uv }}
+            KUBE_TOOLS_B64=${{ needs.image-versions.outputs.kube_tools_b64 }}
+            EDITOR_B64=${{ needs.image-versions.outputs.editor_b64 }}
+            SOURCE_SHA=${{ github.sha }}
           cache-from: type=gha,scope=agent-devstation-amd64
           cache-to: type=gha,scope=agent-devstation-amd64,mode=min,ignore-error=true
-      - run: IMAGE=agent-devstation:ci bash tests/smoke.sh
+      - run: docker run --rm --entrypoint cat agent-devstation:ci /usr/local/share/devstation/build-versions.json > build-versions-linux-amd64.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-versions-linux-amd64
+          path: build-versions-linux-amd64.json
+          if-no-files-found: error
+          overwrite: true
+      - uses: docker/login-action@v4
+        id: registry
+        continue-on-error: true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: steps.registry.outcome == 'failure'
+        run: echo "::warning::Registry login failed. Trying an anonymous baseline scan."
+      - name: Scan amd64 image and compare with the base when available
+        id: scan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_DIGEST: ${{ vars.DEVSTATION_BASELINE_DIGEST }}
+        run: bash scripts/scan-images.sh compare amd64 agent-devstation:ci
+      - name: Smoke-test amd64 even if the scanner failed
+        if: success() || (failure() && steps.scan.outcome == 'failure')
+        run: IMAGE=agent-devstation:ci bash tests/smoke.sh
 
   arm64-build:
     needs: image-versions
@@ -70,6 +117,33 @@ jobs:
             CLAUDE_VERSION=${{ needs.image-versions.outputs.claude }}
             GH_VERSION=${{ needs.image-versions.outputs.gh }}
             UV_VERSION=${{ needs.image-versions.outputs.uv }}
+            KUBE_TOOLS_B64=${{ needs.image-versions.outputs.kube_tools_b64 }}
+            EDITOR_B64=${{ needs.image-versions.outputs.editor_b64 }}
+            SOURCE_SHA=${{ github.sha }}
           cache-from: type=gha,scope=agent-devstation-arm64
           cache-to: type=gha,scope=agent-devstation-arm64,mode=min,ignore-error=true
-      - run: IMAGE=agent-devstation:ci bash tests/smoke.sh
+      - run: docker run --rm --entrypoint cat agent-devstation:ci /usr/local/share/devstation/build-versions.json > build-versions-linux-arm64.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-versions-linux-arm64
+          path: build-versions-linux-arm64.json
+          if-no-files-found: error
+          overwrite: true
+      - uses: docker/login-action@v4
+        id: registry
+        continue-on-error: true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: steps.registry.outcome == 'failure'
+        run: echo "::warning::Registry login failed. Trying an anonymous baseline scan."
+      - name: Scan arm64 image and compare with the base when available
+        id: scan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_DIGEST: ${{ vars.DEVSTATION_BASELINE_DIGEST }}
+        run: bash scripts/scan-images.sh compare arm64 agent-devstation:ci
+      - name: Smoke-test arm64 even if the scanner failed
+        if: success() || (failure() && steps.scan.outcome == 'failure')
+        run: IMAGE=agent-devstation:ci bash tests/smoke.sh

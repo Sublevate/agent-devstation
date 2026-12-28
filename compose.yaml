@@ -4,21 +4,35 @@ services:
     hostname: agent-devspace
     container_name: agent-devspace
     pull_policy: always
-    init: true
     # To use Codex's Linux sandbox and phone Remote Control, follow the
     # sandboxed setup in docs/guide.md and uncomment these options.
     # security_opt:
-    #   - seccomp=unconfined
+    #   - seccomp=./devstation.json
     #   - apparmor=unconfined
     environment:
-      AGENT_DEVSTATION_SDK_PYTHON: ${AGENT_DEVSTATION_SDK_PYTHON-3.14}
+      AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS: ${AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS-2}
+      AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE: ${AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE:?Set an IANA time zone in .env for daily 03:00 cleanup}
+      AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS:
+      DEVSTATION_CACHE_DAYS: ${DEVSTATION_CACHE_DAYS-14}
+      DEVSTATION_METRICS: ${DEVSTATION_METRICS-false}
+      UV_CACHE_DIR: /var/cache/devstation/uv
+      PIP_CACHE_DIR: /var/cache/devstation/pip
+      npm_config_cache: /var/cache/devstation/npm
+      pnpm_config_store_dir: /var/cache/devstation/pnpm-store
+      AGENT_DEVSTATION_SDK_PYTHON: ${AGENT_DEVSTATION_SDK_PYTHON-3.15}
       AGENT_DEVSTATION_SDK_NODE: ${AGENT_DEVSTATION_SDK_NODE-24}
       AGENT_DEVSTATION_SDK_DOTNET: ${AGENT_DEVSTATION_SDK_DOTNET-}
       AGENT_DEVSTATION_SDK_JAVA: ${AGENT_DEVSTATION_SDK_JAVA-}
       AGENT_DEVSTATION_SDK_GO: ${AGENT_DEVSTATION_SDK_GO-}
       AGENT_DEVSTATION_SDK_RUST: ${AGENT_DEVSTATION_SDK_RUST-}
       AGENT_DEVSTATION_DOCKER_CLI_ENABLED: ${AGENT_DEVSTATION_DOCKER_CLI_ENABLED-false}
-      AGENT_DEVSTATION_FFMPEG_ENABLED: ${AGENT_DEVSTATION_FFMPEG_ENABLED-false}
+      # Enabling Docker requires a dedicated daemon and schedules daily image cleanup.
+      # Never inherit the host's own Docker endpoint.
+      DOCKER_HOST: ${AGENT_DEVSTATION_DOCKER_HOST-}
+      # Pass through old opt-outs so startup can flag them before removing any images.
+      AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_ENABLED:
+      AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_DAYS: ${AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_DAYS-7}
+      AGENT_DEVSTATION_FFMPEG_ENABLED: ${AGENT_DEVSTATION_FFMPEG_ENABLED-true}
       AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED: ${AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED-false}
       AGENT_DEVSTATION_PLAYWRIGHT_VERSION: ${AGENT_DEVSTATION_PLAYWRIGHT_VERSION-1.63.0}
       AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED: ${AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED-false}
@@ -28,11 +42,14 @@ services:
     volumes:
       - ./workspaces:/home/dev/workspaces
       - devstation-home:/home/dev
-    # Port 8080 serves only the optional code-server browser editor.
-    # Uncomment for local editor access; agents expose no HTTP port.
+      - devstation-cache:/var/cache/devstation
+    # Uncomment ports and the desired loopback mappings for local access.
+    # The editor (8080) and metrics (9090) are independently disabled by default.
     # ports:
     #   - "127.0.0.1:8080:8080"
+    #   - "127.0.0.1:9090:9090"
     restart: unless-stopped
 
 volumes:
   devstation-home:
+  devstation-cache:

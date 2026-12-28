@@ -18,8 +18,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
     && apt-get upgrade -y --with-new-pkgs --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-      bash bubblewrap ca-certificates curl git gnupg gosu jq openssh-client procps \
-      sudo passwd tar unzip xz-utils zstd build-essential libicu78 libssl3t64 \
+      ffmpeg python3 dnsutils iproute2 netcat-openbsd openssl gettext-base file lsof strace imagemagick poppler-utils \
+      bash bubblewrap ca-certificates curl git gnupg gosu jq openssh-client procps tzdata \
+      sudo passwd tar tini unzip util-linux xz-utils zstd build-essential libicu78 libssl3t64 \
     && rm -rf /var/lib/apt/lists/* \
     && if id -u ubuntu >/dev/null 2>&1; then usermod -l dev -d /home/dev -m ubuntu && groupmod -n dev ubuntu; else useradd -m -u 1000 -s /bin/bash dev; fi \
     && mkdir -p /opt/sdk /home/dev/workspaces /home/dev/.codex /home/dev/.config /home/dev/.local \
@@ -66,10 +67,44 @@ RUN curl -fsSL https://chatgpt.com/codex/install.sh -o /tmp/install-codex.sh \
     && echo "$installed" \
     && { [ "$CODEX_VERSION" = latest ] || [ "$installed" = "codex-cli $CODEX_VERSION" ]; }
 
-COPY scripts/entrypoint.sh scripts/install-sdks.sh scripts/install-editor.sh scripts/install-docker-cli.sh scripts/install-ffmpeg.sh scripts/install-playwright-browser.sh /usr/local/lib/agent-devstation/
-COPY scripts/codex.sh /usr/local/bin/codex
-RUN chmod 0755 /usr/local/lib/agent-devstation/*.sh /usr/local/bin/codex && chown -R dev:dev /home/dev
+RUN uv venv --python /usr/bin/python3 /opt/devstation \
+    && uv pip install --no-cache --python /opt/devstation/bin/python websockets==15.0.1
 
+COPY scripts/install-tools.sh scripts/resolve-tools.sh /usr/local/lib/agent-devstation/
+ARG KUBE_TOOLS_B64=auto
+RUN bash /usr/local/lib/agent-devstation/install-tools.sh
+
+RUN mkdir -p /usr/local/libexec/docker/cli-plugins \
+    && ln -s /opt/sdk/docker/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose \
+    && ln -s /opt/sdk/docker/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+ENV PATH="${PATH}:/opt/sdk/docker:/opt/sdk/bin"
+COPY scripts/entrypoint.sh scripts/install-sdks.sh scripts/resolve-node-tools.cjs \
+     scripts/install-editor.sh scripts/resolve-editor.sh \
+     scripts/install-docker-cli.sh scripts/install-ffmpeg.sh scripts/install-playwright-browser.sh \
+     scripts/cleanup-codex-packages.sh scripts/cleanup-docker-images.sh scripts/cleanup-schedule.sh \
+     scripts/healthcheck.sh scripts/gitops.sh scripts/maintenance.sh \
+     /usr/local/lib/agent-devstation/
+COPY scripts/codex.sh /usr/local/bin/codex
+COPY scripts/devstation.py /usr/local/bin/devstation
+# Do not leave build-time Codex temporary links in the read-only image layer.
+RUN rm -rf /home/dev/.codex/tmp/arg0-linux /opt/codex/tmp/arg0-linux \
+    && chown -R dev:dev /home/dev \
+    && chmod 0755 /usr/local/bin/devstation /usr/local/bin/codex /usr/local/lib/agent-devstation/*.sh
+
+ARG SOURCE_SHA=local
+ARG EDITOR_B64=auto
+ENV DEVSTATION_REVISION=$SOURCE_SHA
+RUN cd /usr/local/share/devstation \
+    && bash /usr/local/lib/agent-devstation/resolve-editor.sh > editor.json \
+    && jq -e --arg revision "$SOURCE_SHA" --arg arch "$(dpkg --print-architecture)" --slurpfile selection editor.json ' \
+      select(($selection | length) == 1) | $selection[0] as $editor | \
+      select(($editor.version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and \
+             ($editor.sha256[$arch] | test("^[0-9a-f]{64}$"))) | \
+      {revision: $revision} + . + {optional: {"code-server": {version:$editor.version, sha256:$editor.sha256[$arch]}}} \
+    ' build-versions.json > report.json \
+    && rm editor.json \
+    && mv report.json build-versions.json
 WORKDIR /home/dev/workspaces
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/lib/agent-devstation/entrypoint.sh"]
+HEALTHCHECK --start-period=30m --interval=30s --timeout=5s --retries=3 CMD ["/usr/local/lib/agent-devstation/healthcheck.sh", "--live"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/lib/agent-devstation/entrypoint.sh"]

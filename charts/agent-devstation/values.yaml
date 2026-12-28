@@ -1,0 +1,97 @@
+image:
+  repository: ghcr.io/sublevate/agent-devstation
+  tag: latest
+  digest: ""
+  pullPolicy: Always
+imagePullSecrets: []
+
+uid: 1000
+gid: 1000
+serviceAccountName: ""
+podAnnotations: {}
+
+# Creates a namespaced reader unless serviceAccountName selects an existing identity.
+clusterAccess:
+  enabled: false
+  # Optional namespace-local ConfigMap with a kubeconfig key that uses the projected CA and token.
+  existingConfigMap: ""
+
+# Expose /metrics on the pod. Only PodMonitor and PrometheusRule require operator CRDs.
+monitoring:
+  enabled: false
+  # Extra labels used by Prometheus to select PodMonitor and PrometheusRule resources.
+  labels: {}
+  podMonitor:
+    enabled: false
+  prometheusRule:
+    enabled: false
+  grafanaDashboard:
+    enabled: false
+
+storage:
+  cacheSize: 10Gi
+  tmpSize: 10Gi
+  cacheDays: 14
+  className: ""
+  home:
+    size: 20Gi
+    existingClaim: ""
+  workspaces:
+    size: 30Gi
+    existingClaim: ""
+
+editor:
+  enabled: false
+  existingSecret: ""
+  passwordKey: password
+
+# SDKs install at startup. Quote version selectors and use "" to disable an SDK.
+# A minor version such as "3.15" selects a matching patch at install time.
+sdk:
+  python: "3.15"
+  node: "24"
+  dotnet: ""
+  java: ""
+  go: ""
+  rust: ""
+  # Enabling Docker requires DOCKER_HOST in extraEnv and schedules daily image cleanup.
+  dockerCliEnabled: false
+  ffmpegEnabled: true
+  # Shared Chromium requires Node.js and the exact Playwright version used by your project.
+  playwrightChromiumEnabled: false
+  playwrightVersion: "1.63.0"
+
+dockerImageCleanup:
+  # Applies to all unused images on the dedicated Docker daemon in DOCKER_HOST.
+  days: 7
+
+codex:
+  keepPreviousReleases: 2
+  # Required IANA time zone for daily 03:00 cleanup.
+  cleanupTimezone: ""
+  # An explicit interval overrides the daily schedule. Zero disables cleanup.
+  cleanupIntervalSeconds: null
+
+security:
+  seccompProfile:
+    type: RuntimeDefault
+  appArmorProfile: {}
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "4"
+    memory: 8Gi
+
+startupProbe:
+  periodSeconds: 10
+  failureThreshold: 180
+sharedMemorySize: 1Gi
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+nodeSelector: {}
+tolerations: []
+affinity: {}

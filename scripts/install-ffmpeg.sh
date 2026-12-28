@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-enabled=${AGENT_DEVSTATION_FFMPEG_ENABLED-false}
+enabled=${AGENT_DEVSTATION_FFMPEG_ENABLED-true}
 
 case "$enabled" in
   true|false) ;;
@@ -48,12 +48,29 @@ has_mp4_support() {
   return "$status"
 }
 
+if [[ ${1-} == --enable-user ]]; then
+  if ! has_mp4_support; then
+    mkdir -p /opt/sdk/bin
+    for bin in ffmpeg ffprobe ffplay; do
+      if [[ -x /opt/ffmpeg/$bin ]]; then ln -sfn "/opt/ffmpeg/$bin" "/opt/sdk/bin/$bin"; fi
+    done
+    has_mp4_support || { echo 'Recreate the container to restore bundled FFmpeg' >&2; exit 1; }
+  fi
+  echo 'FFmpeg with H.264/AAC MP4 support ready'
+  exit 0
+fi
 if [[ "$enabled" == false ]]; then
+  gosu dev rm -f /opt/sdk/bin/{ffmpeg,ffprobe,ffplay}
   if package_present; then
     echo 'Uninstalling FFmpeg (disabled)'
     # An interrupted install can leave FFmpeg unpacked or dpkg's journal
     # pending. Finish that transaction so APT can remove the package cleanly.
     repair_dpkg
+    # Allow dev to re-enable this image's binaries without sudo or another download.
+    install -d /opt/ffmpeg
+    for bin in ffmpeg ffprobe ffplay; do
+      if [[ -x /usr/bin/$bin ]]; then install -m755 "/usr/bin/$bin" /opt/ffmpeg/; fi
+    done
     DEBIAN_FRONTEND=noninteractive apt-get remove -y ffmpeg
     rm -rf /var/lib/apt/lists/*
   else
