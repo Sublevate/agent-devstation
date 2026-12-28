@@ -11,7 +11,8 @@ codex_volume="devstation-codex-home-smoke-$$"
 workspace_volume="devstation-workspace-smoke-$$"
 nested_workspace_volume="devstation-nested-workspace-smoke-$$"
 nested_home_volume="devstation-nested-home-smoke-$$"
-trap 'docker rm -f "$name" "$java_name" "$codex_name" "$optional_name" >/dev/null 2>&1 || true; docker volume rm "$cache_volume" "$codex_volume" "$workspace_volume" "$nested_workspace_volume" "$nested_home_volume" >/dev/null 2>&1 || true' EXIT
+proxy_home_volume="devstation-proxy-home-smoke-$$"
+trap 'docker rm -f "$name" "$java_name" "$codex_name" "$optional_name" >/dev/null 2>&1 || true; docker volume rm "$cache_volume" "$codex_volume" "$workspace_volume" "$nested_workspace_volume" "$nested_home_volume" "$proxy_home_volume" >/dev/null 2>&1 || true' EXIT
 trap 'echo "Smoke test failed at line $LINENO" >&2' ERR
 
 wait_for_editor() {
@@ -54,8 +55,36 @@ check_editor_login() {
   cookie=$(mktemp)
   trap 'rm -f "$cookie"' EXIT
   curl -fsS --max-time 10 -D - -o /dev/null "$editor/" | grep -Fi 'Location: ./login' >/dev/null
-  curl -fsS --max-time 10 -c "$cookie" -o /dev/null -d "password=$AGENT_DEVSTATION_VSCODE_PASSWORD" "$editor/login"
+  password=${AGENT_DEVSTATION_VSCODE_PASSWORD-${VSCODE_PASSWORD-${PASSWORD-}}}
+  curl -fsS --max-time 10 -c "$cookie" -o /dev/null --data-urlencode "password=$password" "$editor/login"
   curl -fsS --max-time 10 -b "$cookie" -D - -o /dev/null "$editor/" | grep -Fi 'Location: ./?folder=/home/dev/workspaces' >/dev/null
+SH
+}
+
+check_proxy_editor() {
+  check_metrics
+  docker exec -u dev "$name" /usr/local/lib/agent-devstation/healthcheck.sh --live
+  docker exec -i -u dev "$name" bash -s <<'SH'
+  set -euo pipefail
+  editor=http://127.0.0.1:8080
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  # A 200 on the login page is not a successful workspace load.
+  final=$(curl -fsSL --max-time 30 --max-redirs 3 -D "$work/headers" -o "$work/page" \
+    -w '%{response_code} %{url_effective}' "$editor/")
+  [[ $final == "200 $editor/?folder=/home/dev/workspaces" ]]
+  if grep -Ei '^location: .*login' "$work/headers"; then exit 1; fi
+  grep -Fq 'vscode-workbench-web-configuration' "$work/page"
+
+  # Inspect the running editor, not the environment of docker exec.
+  pid=$(pgrep -f '^/opt/code-server/lib/node .*--auth none /home/dev/workspaces$')
+  test "$(stat -c %u "/proc/$pid")" = "$(id -u dev)"
+  test "$(id -u dev)" != 0
+  tr '\0' '\n' < "/proc/$pid/environ" > "$work/env"
+  if grep -Eq '^(PASSWORD|HASHED_PASSWORD|VSCODE_PASSWORD|AGENT_DEVSTATION_VSCODE_PASSWORD)=' "$work/env"; then
+    echo 'Proxy editor inherited a password variable' >&2
+    exit 1
+  fi
 SH
 }
 
@@ -333,10 +362,41 @@ if run_workstation --rm -e AGENT_DEVSTATION_SDK_NODE=24.x "$image" true >/dev/nu
   echo 'Version syntax accepted .x unexpectedly' >&2
   exit 1
 fi
-if run_workstation --rm -e AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true "$image" true >/dev/null 2>&1; then
-  echo 'Editor started without a password unexpectedly' >&2
-  exit 1
-fi
+reject_editor() {
+  local expected=$1 output
+  shift
+  if output=$(run_workstation --rm --network none -e AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true \
+      "$@" "$image" true 2>&1); then
+    echo "Expected startup to fail with $expected" >&2
+    exit 1
+  fi
+  [[ "$output" == *"$expected"* ]] || { echo "$output" >&2; exit 1; }
+}
+reject_editor 'AGENT_DEVSTATION_VSCODE_PASSWORD is required'
+reject_editor 'AGENT_DEVSTATION_VSCODE_PASSWORD is required' -e AGENT_DEVSTATION_VSCODE_AUTH_MODE=password
+for mode in '' none Proxy proxxy; do
+  reject_editor 'AGENT_DEVSTATION_VSCODE_AUTH_MODE must be password or proxy' \
+    -e "AGENT_DEVSTATION_VSCODE_AUTH_MODE=$mode" -e AGENT_DEVSTATION_VSCODE_PASSWORD=unused
+done
+for key in AGENT_DEVSTATION_VSCODE_PASSWORD VSCODE_PASSWORD PASSWORD HASHED_PASSWORD; do
+  reject_editor "Remove $key" -e AGENT_DEVSTATION_VSCODE_AUTH_MODE=proxy \
+    -e AGENT_DEVSTATION_VSCODE_PASSWORD= -e "$key=conflict"
+done
+
+# No host port is published. Start with a new home, then reuse code-server's
+# saved configuration on restart. Even empty password variables must be absent.
+run_workstation -d --name "$name" "${pod_security[@]}" -v "$proxy_home_volume:/home/dev" \
+  -e AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true -e AGENT_DEVSTATION_VSCODE_AUTH_MODE=proxy \
+  -e AGENT_DEVSTATION_VSCODE_PASSWORD= -e VSCODE_PASSWORD= -e PASSWORD= -e HASHED_PASSWORD= \
+  -e DEVSTATION_METRICS=true "$image" >/dev/null
+wait_for_editor 300
+check_proxy_editor
+docker exec -u dev "$name" test -s /home/dev/.config/code-server/config.yaml
+restart_with_editor
+check_proxy_editor
+docker rm -f "$name" >/dev/null
+echo 'Proxy editor opened the workspace on fresh start and restart'
+
 if output=$(run_workstation --rm -e AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED=true \
   -e PLAYWRIGHT_BROWSERS_PATH=/tmp/project-browsers "$image" true 2>&1); then
   echo 'Shared Chromium accepted a conflicting browser cache unexpectedly' >&2
@@ -391,7 +451,7 @@ docker rm -f "$name" >/dev/null
 run_workstation -d --name "$name" \
   -e AGENT_DEVSTATION_SDK_PYTHON="$python_sdk" -e AGENT_DEVSTATION_SDK_NODE=24 -e AGENT_DEVSTATION_SDK_DOTNET=10 \
   -e AGENT_DEVSTATION_SDK_JAVA=21 -e AGENT_DEVSTATION_SDK_GO=1.24 -e AGENT_DEVSTATION_SDK_RUST=1.85 \
-  -e AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true -e AGENT_DEVSTATION_VSCODE_PASSWORD=smoke-only-password \
+  -e VSCODE_EDITOR_ENABLED=true -e VSCODE_PASSWORD=smoke-only-password -e AGENT_DEVSTATION_VSCODE_AUTH_MODE=password \
   "$image" >/dev/null
 
 ready=false

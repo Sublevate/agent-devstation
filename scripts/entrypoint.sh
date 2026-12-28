@@ -13,7 +13,25 @@ gosu dev "$lib/cleanup-codex-packages.sh" --check
 gosu dev "$lib/cleanup-docker-images.sh" --check
 
 editor_enabled=${AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED-${VSCODE_EDITOR_ENABLED-false}}
-editor_password=${AGENT_DEVSTATION_VSCODE_PASSWORD-${VSCODE_PASSWORD-${PASSWORD-}}}
+editor_auth_mode=${AGENT_DEVSTATION_VSCODE_AUTH_MODE-password}
+case "$editor_auth_mode" in
+  password)
+    editor_password=${AGENT_DEVSTATION_VSCODE_PASSWORD-${VSCODE_PASSWORD-${PASSWORD-}}}
+    if [[ "$editor_enabled" == true && -z "$editor_password" ]]; then
+      echo 'AGENT_DEVSTATION_VSCODE_PASSWORD is required when the editor uses password authentication' >&2
+      exit 2
+    fi ;;
+  proxy)
+    # Check each alias independently so an empty override cannot hide a credential.
+    for key in AGENT_DEVSTATION_VSCODE_PASSWORD VSCODE_PASSWORD PASSWORD HASHED_PASSWORD; do
+      if [[ -n ${!key-} ]]; then
+        echo "Remove $key when AGENT_DEVSTATION_VSCODE_AUTH_MODE is proxy" >&2
+        exit 2
+      fi
+      unset "$key"
+    done ;;
+  *) echo 'AGENT_DEVSTATION_VSCODE_AUTH_MODE must be password or proxy' >&2; exit 2 ;;
+esac
 docker_cli_enabled=${AGENT_DEVSTATION_DOCKER_CLI_ENABLED-false}
 ffmpeg_enabled=${AGENT_DEVSTATION_FFMPEG_ENABLED-true}
 playwright_chromium_enabled=${AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED-false}
@@ -37,11 +55,6 @@ for setting in "$ffmpeg_enabled" "$playwright_chromium_enabled"; do
     *) echo 'AGENT_DEVSTATION_FFMPEG_ENABLED and AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED must be true or false' >&2; exit 2 ;;
   esac
 done
-
-if [[ "$editor_enabled" == true && -z "$editor_password" ]]; then
-  echo 'AGENT_DEVSTATION_VSCODE_PASSWORD is required when the editor is enabled' >&2
-  exit 2
-fi
 
 for value in "$dev_uid" "$dev_gid"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo 'AGENT_DEVSTATION_UID and AGENT_DEVSTATION_GID must be positive integers' >&2; exit 2; }
@@ -179,8 +192,11 @@ touch "$ready_file"
 
 if [[ "$editor_enabled" == true ]]; then
   "${as_dev[@]}" /usr/local/bin/devstation monitor &
-  # code-server uses PASSWORD internally; users configure the namespaced setting.
-  exec "${as_dev[@]}" PASSWORD="$editor_password" /usr/local/bin/code-server --bind-addr 0.0.0.0:8080 --auth password "$workspace_dir"
+  if [[ "$editor_auth_mode" == proxy ]]; then
+    exec "${as_dev[@]}" /usr/local/bin/code-server --bind-addr 0.0.0.0:8080 --auth none "$workspace_dir"
+  fi
+  export PASSWORD="$editor_password"
+  exec "${as_dev[@]}" /usr/local/bin/code-server --bind-addr 0.0.0.0:8080 --auth password "$workspace_dir"
 fi
 
 exec "${as_dev[@]}" /usr/local/bin/devstation monitor

@@ -153,6 +153,8 @@ jobs:
           cosign sign --yes "$ref"
           cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref"
+          printf '### Verified deployment for %s\n\n    REV=%s\n    DIGEST=%s\n' \
+            "$IMAGE" "$SOURCE_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   scan-image:
     needs: manifest

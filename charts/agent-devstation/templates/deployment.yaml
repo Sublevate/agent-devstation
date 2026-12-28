@@ -4,6 +4,30 @@
 {{- if not (kindIs "bool" .Values.editor.enabled) }}
 {{- fail "editor.enabled must be a boolean" }}
 {{- end }}
+{{- /* On install, only an explicit YAML null can remove the chart default.
+      An upgrade with --reuse-values can instead have older defaults. */ -}}
+{{- $authMode := .Values.editor.authMode }}
+{{- if and .Release.IsUpgrade (not (hasKey .Values.editor "authMode")) }}
+{{- $authMode = "password" }}
+{{- end }}
+{{- if not (has $authMode (list "password" "proxy")) }}
+{{- fail "editor.authMode must be password or proxy" }}
+{{- end }}
+{{- if eq $authMode "proxy" }}
+{{- if and (hasKey .Values.editor "existingSecret") (not (deepEqual .Values.editor.existingSecret "")) }}
+{{- fail "Remove editor.existingSecret when editor.authMode is proxy" }}
+{{- end }}
+{{- if and (hasKey .Values.editor "passwordKey") (not (deepEqual .Values.editor.passwordKey "password")) }}
+{{- fail "Remove editor.passwordKey when editor.authMode is proxy" }}
+{{- end }}
+{{- else if .Values.editor.enabled }}
+{{- range $field := list "existingSecret" "passwordKey" }}
+{{- $value := index $.Values.editor $field }}
+{{- if or (eq $value nil) (empty (trim (toString $value))) }}
+{{- fail (printf "editor.%s is required in password mode" $field) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* YAML can strip digits from names and treat 0 or false as an absent resource. */ -}}
 {{- $identifiers := dict
       "serviceAccountName" .Values.serviceAccountName
@@ -94,8 +118,9 @@
 {{- if or (hasKey $cacheDirs .name)
           (and (hasPrefix "AGENT_DEVSTATION_SDK_" .name) (hasKey $sdks (trimPrefix "AGENT_DEVSTATION_SDK_" .name)))
           (eq .name "AGENT_DEVSTATION_UID" "AGENT_DEVSTATION_GID" "DEVSTATION_CACHE_DAYS")
-          (eq .name "AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED")
+          (eq .name "AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED" "AGENT_DEVSTATION_VSCODE_AUTH_MODE")
           (and $.Values.editor.enabled (eq .name "AGENT_DEVSTATION_VSCODE_PASSWORD"))
+          (and (eq $authMode "proxy") (eq .name "AGENT_DEVSTATION_VSCODE_PASSWORD" "VSCODE_PASSWORD" "PASSWORD" "HASHED_PASSWORD"))
           (eq .name "AGENT_DEVSTATION_FFMPEG_ENABLED" "AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED" "AGENT_DEVSTATION_PLAYWRIGHT_VERSION")
           (eq .name "AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE" "AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS")
           (eq .name "AGENT_DEVSTATION_DOCKER_CLI_ENABLED")
@@ -188,11 +213,13 @@ spec:
               value: {{ .Values.gid | quote }}
             - name: AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED
               value: {{ .Values.editor.enabled | quote }}
-            {{- if .Values.editor.enabled }}
+            - name: AGENT_DEVSTATION_VSCODE_AUTH_MODE
+              value: {{ $authMode | quote }}
+            {{- if and .Values.editor.enabled (eq $authMode "password") }}
             - name: AGENT_DEVSTATION_VSCODE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "editor.existingSecret is required when editor.enabled is true" .Values.editor.existingSecret | quote }}
+                  name: {{ .Values.editor.existingSecret | quote }}
                   key: {{ .Values.editor.passwordKey | quote }}
             {{- end }}
             {{- range $key, $value := $sdks }}

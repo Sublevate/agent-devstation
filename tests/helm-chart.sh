@@ -28,6 +28,9 @@ grep -q 'type: Recreate' "$work/headless.yaml"
 grep -q 'storage: "20Gi"' "$work/headless.yaml"
 grep -q 'storage: "30Gi"' "$work/headless.yaml"
 grep -q 'automountServiceAccountToken: false' "$work/headless.yaml"
+grep -A1 'name: AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED' "$work/headless.yaml" | grep -q 'value: "false"'
+grep -A1 'name: AGENT_DEVSTATION_VSCODE_AUTH_MODE' "$work/headless.yaml" | grep -q 'value: "password"'
+if grep -Eq 'AGENT_DEVSTATION_VSCODE_PASSWORD|secretKeyRef:' "$work/headless.yaml"; then exit 1; fi
 grep -A1 'name: AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE' "$work/headless.yaml" | grep -q 'value: "UTC"'
 if grep -q 'AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS' "$work/headless.yaml"; then exit 1; fi
 helm template custom "$chart" --set codex.cleanupTimezone=America/New_York > "$work/daily.yaml"
@@ -50,14 +53,12 @@ helm template agent-devstation "$chart" --set codex.cleanupTimezone=UTC \
   --set storage.home.existingClaim=existing-home \
   --set storage.workspaces.existingClaim=existing-workspaces > "$work/editor.yaml"
 grep -q '^kind: Service$' "$work/editor.yaml"
+grep -A1 'name: AGENT_DEVSTATION_VSCODE_AUTH_MODE' "$work/editor.yaml" | grep -q 'value: "password"'
+grep -A4 'name: AGENT_DEVSTATION_VSCODE_PASSWORD' "$work/editor.yaml" | grep -q 'key: "password"'
 grep -q 'name: "editor-password"' "$work/editor.yaml"
 grep -q 'claimName: "existing-home"' "$work/editor.yaml"
 grep -q 'claimName: "existing-workspaces"' "$work/editor.yaml"
 if grep -q '^kind: PersistentVolumeClaim$' "$work/editor.yaml"; then exit 1; fi
-if helm template agent-devstation "$chart" --set codex.cleanupTimezone=UTC --set editor.enabled=true > /dev/null 2>&1; then
-  echo 'The editor must require an existing password secret' >&2
-  exit 1
-fi
 
 helm template sandbox "$chart" --set codex.cleanupTimezone=UTC \
   --set security.seccompProfile.type=Localhost,security.seccompProfile.localhostProfile=devstation.json \
@@ -80,6 +81,47 @@ reject() {
     exit 1
   fi
 }
+
+# An upgrade with --reuse-values can have the old chart defaults, with no authMode.
+cp -R "$chart" "$work/legacy-editor"
+sed '/^  authMode:/d' "$chart/values.yaml" > "$work/legacy-editor/values.yaml"
+helm template preview "$work/legacy-editor" --is-upgrade --set codex.cleanupTimezone=UTC \
+  --set editor.enabled=true,editor.existingSecret=legacy,editor.passwordKey=login > "$work/legacy-editor.yaml"
+grep -A1 'name: AGENT_DEVSTATION_VSCODE_AUTH_MODE' "$work/legacy-editor.yaml" | grep -q 'value: "password"'
+grep -A4 'name: AGENT_DEVSTATION_VSCODE_PASSWORD' "$work/legacy-editor.yaml" | grep -q 'name: "legacy"'
+grep -A4 'name: AGENT_DEVSTATION_VSCODE_PASSWORD' "$work/legacy-editor.yaml" | grep -q 'key: "login"'
+reject 'editor.existingSecret is required' --set editor.enabled=true
+reject 'editor.existingSecret is required' --set editor.enabled=true,editor.authMode=password
+reject 'editor.existingSecret is required' --set editor.enabled=true --set-string 'editor.existingSecret=  '
+for key in '' '  ' null; do
+  reject 'editor.passwordKey is required' --set editor.enabled=true,editor.existingSecret=legacy --set "editor.passwordKey=$key"
+done
+for mode in '' none Proxy proxxy; do
+  reject 'editor.authMode must be password or proxy' --set editor.enabled=true --set-string "editor.authMode=$mode"
+done
+reject 'editor.authMode must be password or proxy' --set editor.authMode=false
+printf 'editor:\n  enabled: true\n  existingSecret: legacy\n  authMode:\n' > "$work/blank-mode.yaml"
+reject 'editor.authMode must be password or proxy' -f "$work/blank-mode.yaml"
+reject 'Remove AGENT_DEVSTATION_VSCODE_AUTH_MODE' --set 'extraEnv[0].name=AGENT_DEVSTATION_VSCODE_AUTH_MODE,extraEnv[0].value=proxy'
+
+render --set editor.enabled=true --set-string editor.authMode=proxy > "$work/proxy.yaml"
+test "$(grep -c 'name: AGENT_DEVSTATION_VSCODE_AUTH_MODE' "$work/proxy.yaml")" = 1
+grep -A1 'name: AGENT_DEVSTATION_VSCODE_AUTH_MODE' "$work/proxy.yaml" | grep -q 'value: "proxy"'
+grep -q '^kind: Service$' "$work/proxy.yaml"
+grep -q 'type: ClusterIP' "$work/proxy.yaml"
+grep -q 'port: 8080' "$work/proxy.yaml"
+grep -q 'targetPort: http' "$work/proxy.yaml"
+grep -q 'containerPort: 8080' "$work/proxy.yaml"
+if grep -Eq 'PASSWORD|secretKeyRef:' "$work/proxy.yaml"; then
+  echo 'Proxy editor unexpectedly received a password or Secret reference' >&2
+  exit 1
+fi
+reject 'Remove editor.existingSecret' --set editor.enabled=true,editor.authMode=proxy,editor.existingSecret=legacy
+reject 'Remove editor.passwordKey' --set editor.enabled=true,editor.authMode=proxy,editor.passwordKey=login
+for var in AGENT_DEVSTATION_VSCODE_PASSWORD VSCODE_PASSWORD PASSWORD HASHED_PASSWORD; do
+  reject "Remove $var" --set editor.enabled=true,editor.authMode=proxy \
+    --set-string "extraEnv[0].name=$var,extraEnv[0].valueFrom.secretKeyRef.name=legacy,extraEnv[0].valueFrom.secretKeyRef.key=password"
+done
 
 # Reject ambiguous values before they can select a different image, volume or identity.
 printf 'image:\n  tag: 1.10\n' > "$work/unquoted-tag.yaml"

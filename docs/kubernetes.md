@@ -57,17 +57,39 @@ Use separate claims for home and workspaces. The chart rejects duplicate claim n
 
 ## Browser editor
 
-The editor is disabled by default. Create a namespace-local Secret with a `password` key (use your existing secrets manager where available), then set `editor.enabled` to the boolean `true` and `editor.existingSecret` to the Secret name.
+The editor is disabled by default. Set `editor.enabled` to the boolean `true` to enable code-server. Both authentication modes open the same workspace as the Unix user `dev`. Everyone admitted shares that account, its shell, files and credentials.
 
 The chart creates a ClusterIP Service on port 8080. To meet [Kubernetes naming rules](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#rfc-1035-label-names), the chart prefixes digit-leading release names with `svc-` and replaces dots with hyphens. When either change is needed, it appends an eight-character hash so releases such as `123` and `svc-123` get distinct Services. If you previously used a digit-leading release name without dots, update any routes that referenced the old Service name.
 
-For local access to the example release, run the following command.
+The chart creates no public routes. Startup, readiness and liveness probes use code-server's [health endpoint](https://coder.com/docs/code-server/FAQ#what-is-the-healthz-endpoint) locally after the startup installers finish. Headless mode also has a startup check.
+
+### Password login
+
+`editor.authMode` defaults to `password`, including for upgrades from older values. Create a namespace-local Secret and set `editor.existingSecret` to its name as in the example above. The default key is `password`. Use `editor.passwordKey` to select another key. A missing password prevents startup.
+
+For local access with password login, run the following command.
 
 ```sh
 kubectl -n agent-devstation port-forward service/agent-devstation 8080:8080
 ```
 
-For external access, configure your cluster's authenticated ingress or Gateway API route and TLS. The chart does not create public routes. Startup, readiness and liveness probes wait for the startup installers and use code-server's unauthenticated [health endpoint](https://coder.com/docs/code-server/FAQ#what-is-the-healthz-endpoint) when the editor is enabled. Headless mode also has a startup check.
+### Authenticated reverse proxy
+
+**Proxy mode grants a shell to anyone who can reach the editor.** It runs code-server with `--auth none`. Other pods can normally reach a ClusterIP. Before enabling this mode, secure both the proxy and the backend.
+
+- Terminate HTTPS at the proxy. Authenticate and authorize every path and WebSocket upgrade. Forward the public host and scheme, preserve the browser's Origin header and keep code-server's origin checks enabled. See the [code-server proxy guide](https://coder.com/docs/code-server/guide).
+- Prevent direct access to both the Service and pod IP. Use an enforced [NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) that allows TCP 8080 only from the trusted proxy pods. Check for other policies that allow ingress and restrict Kubernetes port-forward and exec permissions.
+- Test that signed-out users must log in, unauthorized users are denied and an unrelated pod cannot reach port 8080. An authorized user should be able to open a terminal without a second password prompt.
+
+Replace the entire `editor` section in your values and remove any saved `editor.existingSecret`, custom `editor.passwordKey` and password environment overrides. The proxy handles identity and access control. The workstation needs no OIDC client or password Secret.
+
+```yaml
+editor:
+  enabled: true
+  authMode: proxy
+```
+
+For GitOps, use the **Verified deployment** summary of a successful main-branch nightly build containing this change. Pin the chart's Git revision to the full `REV` and set `image.digest` to the signed multi-platform `DIGEST` from that same run. Check anonymous access to the exact image separately. [GHCR package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-an-organization) can differ from repository visibility. Configure `imagePullSecrets` if the package is private.
 
 ## Cluster access
 
