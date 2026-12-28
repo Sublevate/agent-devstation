@@ -13,6 +13,8 @@ podAnnotations: {}
 # Creates a namespaced reader unless serviceAccountName selects an existing identity.
 clusterAccess:
   enabled: false
+  # Optional namespace-local ConfigMap with a kubeconfig key that uses the projected CA and token.
+  existingConfigMap: ""
 
 # Expose /metrics on the pod. Only PodMonitor and PrometheusRule require operator CRDs.
 monitoring:
@@ -43,21 +45,32 @@ editor:
   existingSecret: ""
   passwordKey: password
 
+# SDKs install at startup. Quote version selectors and use "" to disable an SDK.
+# A minor version such as "3.15" selects a matching patch at install time.
 sdk:
-  python: "3.14"
+  python: "3.15"
   node: "24"
   dotnet: ""
   java: ""
   go: ""
   rust: ""
+  # Enabling Docker requires DOCKER_HOST in extraEnv and schedules daily image cleanup.
   dockerCliEnabled: false
   ffmpegEnabled: true
+  # Shared Chromium requires Node.js and the exact Playwright version used by your project.
   playwrightChromiumEnabled: false
   playwrightVersion: "1.63.0"
 
+dockerImageCleanup:
+  # Applies to all unused images on the dedicated Docker daemon in DOCKER_HOST.
+  days: 7
+
 codex:
   keepPreviousReleases: 2
-  cleanupIntervalSeconds: 3600
+  # Required IANA time zone for daily 03:00 cleanup.
+  cleanupTimezone: ""
+  # An explicit interval overrides the daily schedule. Zero disables cleanup.
+  cleanupIntervalSeconds: null
 
 security:
   seccompProfile:

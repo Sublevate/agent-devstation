@@ -1,17 +1,19 @@
-{{- if .Values.monitoring.grafanaDashboard.enabled }}
+{{- if and .Values.monitoring .Values.monitoring.grafanaDashboard .Values.monitoring.grafanaDashboard.enabled }}
+{{- $uid := printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 20 | printf "devstation-%s" }}
 {{- $scope := include "agent-devstation.metricsSelector" . | replace "\"" "\\\"" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "agent-devstation.fullname" . }}-dashboard
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "agent-devstation.labels" . | nindent 4 }}
     grafana_dashboard: "1"
 data:
-  {{ .Release.Namespace }}-{{ .Release.Name }}-devstation.json: |
+  {{ $uid }}.json: |
     {
       "title": "DevStation · {{ .Release.Namespace }}/{{ .Release.Name }}",
-      "uid": "devstation-{{ printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 20 }}",
+      "uid": "{{ $uid }}",
       "schemaVersion": 39,
       "refresh": "30s",
       "templating": {"list": [{"name": "prometheus", "label": "Prometheus", "type": "datasource", "query": "prometheus"}]},
@@ -21,21 +23,22 @@ data:
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
           "gridPos": {"x": 0, "y": 0, "w": 8, "h": 6},
           "targets": [
-            {"refId": "A", "expr": "devstation_remote_requested{ {{ $scope }} }", "legendFormat": "Requested"},
-            {"refId": "B", "expr": "devstation_remote_connected{ {{ $scope }} }", "legendFormat": "Connected"}
+            {"refId": "A", "expr": "devstation_remote_requested{ {{ $scope }} }", "instant": true, "legendFormat": "Requested"},
+            {"refId": "B", "expr": "devstation_remote_connected{ {{ $scope }} }", "instant": true, "legendFormat": "Connected"},
+            {"refId": "C", "expr": "devstation_remote_probe_error{ {{ $scope }} }", "instant": true, "legendFormat": "Status check failed"}
           ]
         },
         {
           "id": 2, "type": "stat", "title": "Sandbox ready",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
           "gridPos": {"x": 8, "y": 0, "w": 8, "h": 6},
-          "targets": [{"refId": "A", "expr": "devstation_sandbox_ready{ {{ $scope }} }"}]
+          "targets": [{"refId": "A", "expr": "devstation_sandbox_ready{ {{ $scope }} }", "instant": true}]
         },
         {
           "id": 3, "type": "stat", "title": "Time since heartbeat",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
           "gridPos": {"x": 16, "y": 0, "w": 8, "h": 6},
-          "targets": [{"refId": "A", "expr": "time() - devstation_monitor_timestamp_seconds{ {{ $scope }} }"}],
+          "targets": [{"refId": "A", "expr": "time() - devstation_monitor_timestamp_seconds{ {{ $scope }} }", "instant": true}],
           "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
         },
         {
@@ -49,13 +52,19 @@ data:
           "id": 5, "type": "stat", "title": "Consecutive recovery attempts",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
           "gridPos": {"x": 16, "y": 6, "w": 8, "h": 8},
-          "targets": [{"refId": "A", "expr": "devstation_consecutive_retries{ {{ $scope }} }"}]
+          "targets": [{"refId": "A", "expr": "devstation_consecutive_retries{ {{ $scope }} }", "instant": true}]
         },
         {
           "id": 6, "type": "timeseries", "title": "Recovery events per 15 minutes",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 0, "y": 14, "w": 24, "h": 8},
+          "gridPos": {"x": 0, "y": 14, "w": 16, "h": 8},
           "targets": [{"refId": "A", "expr": "sum by (result) (increase(devstation_recovery_total{ {{ $scope }} }[15m]))", "legendFormat": "{{ "{{result}}" }}"}]
+        },
+        {
+          "id": 7, "type": "stat", "title": "Storage check failed",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 16, "y": 14, "w": 8, "h": 8},
+          "targets": [{"refId": "A", "expr": "devstation_storage_probe_error{ {{ $scope }} }", "instant": true, "legendFormat": "{{ "{{volume}}" }}"}]
         }
       ]
     }

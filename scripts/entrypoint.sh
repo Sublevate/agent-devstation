@@ -6,6 +6,11 @@ set -euo pipefail
 dev_path=$PATH
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 as_dev=(gosu dev env "PATH=$dev_path")
+lib=/usr/local/lib/agent-devstation
+
+# Fail before modifying mounted files or installing anything, even for one-off commands.
+gosu dev "$lib/cleanup-codex-packages.sh" --check
+gosu dev "$lib/cleanup-docker-images.sh" --check
 
 editor_enabled=${AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED-${VSCODE_EDITOR_ENABLED-false}}
 editor_password=${AGENT_DEVSTATION_VSCODE_PASSWORD-${VSCODE_PASSWORD-${PASSWORD-}}}
@@ -14,10 +19,10 @@ ffmpeg_enabled=${AGENT_DEVSTATION_FFMPEG_ENABLED-true}
 playwright_chromium_enabled=${AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED-false}
 dev_uid=${AGENT_DEVSTATION_UID-${DEV_UID-1000}}
 dev_gid=${AGENT_DEVSTATION_GID-${DEV_GID-1000}}
-cleanup_interval=${AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS-3600}
-cleanup_keep=${AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS-2}
+cleanup_interval=${AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS-}
 ready_file=/run/agent-devstation/ready
-rm -f -- "$ready_file"
+docker_cleanup_pid=/run/agent-devstation/docker-cleanup.pid
+rm -f -- "$ready_file" "$docker_cleanup_pid"
 if mountpoint -q /tmp; then chmod 1777 /tmp; fi
 [[ ${DEVSTATION_CACHE_DAYS-14} =~ ^[1-9][0-9]{0,3}$ ]] || { echo 'DEVSTATION_CACHE_DAYS must be between 1 and 9999' >&2; exit 2; }
 [[ ${DEVSTATION_METRICS-false} =~ ^(true|false)$ ]] || { echo 'DEVSTATION_METRICS must be true or false' >&2; exit 2; }
@@ -26,10 +31,10 @@ case "$editor_enabled" in
   true|false) ;;
   *) echo 'AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED must be true or false' >&2; exit 2 ;;
 esac
-for setting in "$docker_cli_enabled" "$ffmpeg_enabled" "$playwright_chromium_enabled"; do
+for setting in "$ffmpeg_enabled" "$playwright_chromium_enabled"; do
   case "$setting" in
     true|false) ;;
-    *) echo 'AGENT_DEVSTATION_DOCKER_CLI_ENABLED, AGENT_DEVSTATION_FFMPEG_ENABLED, and AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED must be true or false' >&2; exit 2 ;;
+    *) echo 'AGENT_DEVSTATION_FFMPEG_ENABLED and AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED must be true or false' >&2; exit 2 ;;
   esac
 done
 
@@ -40,9 +45,6 @@ fi
 
 for value in "$dev_uid" "$dev_gid"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo 'AGENT_DEVSTATION_UID and AGENT_DEVSTATION_GID must be positive integers' >&2; exit 2; }
-done
-for value in "$cleanup_interval" "$cleanup_keep"; do
-  [[ "$value" =~ ^(0|[1-9][0-9]*)$ ]] || { echo 'Codex cleanup interval and retention must be nonnegative integers' >&2; exit 2; }
 done
 
 if [[ "$dev_gid" != "$(id -g dev)" ]]; then groupmod -o -g "$dev_gid" dev; fi
@@ -108,8 +110,9 @@ if [[ -d "$codex_daemon_dir" ]]; then
 fi
 rm -f -- /home/dev/.codex/app-server-control/app-server-control.sock
 
-if (( cleanup_interval > 0 )); then
-  "${as_dev[@]}" /usr/local/lib/agent-devstation/cleanup-codex-packages.sh --once || echo 'Codex package cleanup failed; will retry' >&2
+# Only an explicit interval retains the old startup run.
+if [[ -n "$cleanup_interval" && "$cleanup_interval" != 0 ]]; then
+  "${as_dev[@]}" "$lib/cleanup-codex-packages.sh" --once || echo 'Codex package cleanup failed; will retry' >&2
 fi
 
 if [[ "$editor_enabled" == false ]]; then
@@ -139,7 +142,6 @@ if [[ -d /home/dev/.cache && ! -L /home/dev/.cache && ! -e /home/dev/.cache/.age
   chown dev:dev /home/dev/.cache/.agent-devstation-ownership-v1
 fi
 
-lib=/usr/local/lib/agent-devstation
 "${as_dev[@]}" "$lib/install-sdks.sh" >&2
 "${as_dev[@]}" "$lib/install-docker-cli.sh" >&2
 HOME=/root "$lib/install-ffmpeg.sh" >&2
@@ -148,15 +150,22 @@ if [[ "$editor_enabled" == true ]]; then
   HOME=/root "$lib/install-editor.sh" >&2
 fi
 
+# A custom command can keep the workstation running past 03:00 too.
+if [[ "$docker_cli_enabled" == true ]]; then
+  mkdir -p /run/agent-devstation
+  # Keep project and SDK command wrappers out of unattended image removal.
+  gosu dev env "PATH=/opt/sdk/docker:$PATH" "$lib/cleanup-docker-images.sh" --watch &
+  echo "$!" > "$docker_cleanup_pid"
+fi
+
 if [[ $# -gt 0 ]]; then
   exec "${as_dev[@]}" "$@"
 fi
 
-if (( cleanup_interval > 0 )); then
-  "${as_dev[@]}" /usr/local/lib/agent-devstation/cleanup-codex-packages.sh --watch &
-fi
-
 install -d -o dev -g dev -m 0750 /run/agent-devstation/monitor
+if [[ "$cleanup_interval" != 0 ]]; then
+  "${as_dev[@]}" "$lib/cleanup-codex-packages.sh" --watch &
+fi
 "${as_dev[@]}" /usr/local/lib/agent-devstation/maintenance.sh &
 if [[ -f /home/dev/.codex/.agent-devstation-remote-control-enabled ]]; then
   echo 'Resuming Codex Remote Control'

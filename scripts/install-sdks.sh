@@ -38,12 +38,18 @@ installed_version() {
     python) [[ -x "$sdk_root/python/current/bin/python3" && -x "$sdk_root/python/current/bin/pip3" ]] || return 1
       "$sdk_root/python/current/bin/python3" -c 'import platform; print(platform.python_version())' ;;
     # Corepack is optional: official Node.js releases stopped bundling it in v25.
-    node) [[ -x "$sdk_root/node/current/bin/node" && -x "$sdk_root/node/current/bin/npm" && -x "$sdk_root/node/current/bin/npx" && -x "$sdk_root/node/current/bin/pnpm" ]] || return 1
-      "$sdk_root/node/current/bin/node" --version | sed 's/^v//' ;;
+    node)
+      local runtime
+      [[ -x "$sdk_root/node/current/bin/node" ]] || return 1
+      runtime=$("$sdk_root/node/current/bin/node" --version) || return 1
+      [[ "$runtime" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      node_tools_match || return 1
+      printf '%s\n' "${runtime#v}" ;;
     dotnet) [[ -x "$sdk_root/dotnet/current/dotnet" ]] || return 1
       "$sdk_root/dotnet/current/dotnet" --version ;;
     java) [[ -x "$sdk_root/java/current/bin/java" && -x "$sdk_root/java/current/bin/javac" ]] || return 1
-      "$sdk_root/java/current/bin/java" -version 2>&1 | sed -nE '1s/.*version "([0-9.]+).*/\1/p' ;;
+      # JAVA_TOOL_OPTIONS and JVM warnings can precede the version banner.
+      "$sdk_root/java/current/bin/java" -version 2>&1 | sed -nE 's/^(openjdk|java) version "([0-9.]+).*/\2/p' ;;
     go) [[ -x "$sdk_root/go/current/bin/go" && -x "$sdk_root/go/current/bin/gofmt" ]] || return 1
       "$sdk_root/go/current/bin/go" version | sed -nE 's/.* go([0-9.]+) .*/\1/p' ;;
     rust) [[ -x "$sdk_root/rust/current/bin/rustc" && -x "$sdk_root/rust/current/bin/cargo" && -x "$sdk_root/rust/current/bin/rustup" ]] || return 1
@@ -76,15 +82,43 @@ resolve_node_tools() {
 }
 
 node_tools_match() {
-  local bin="$sdk_root/node/current/bin"
-  [[ $("$bin/npm" --version) == "$1" && $("$bin/npx" --version) == "$1" && $("$bin/pnpm" --version) == "$2" ]]
+  local bin="$sdk_root/node/current/bin" npm npx pnpm
+  # npm, npx and pnpm use /usr/bin/env node. A project may prepend another Node.
+  local PATH="$bin:$PATH"
+  [[ -x "$bin/npm" && -x "$bin/npx" && -x "$bin/pnpm" ]] || return 1
+  npm=$("$bin/npm" --version) || return 1
+  npx=$("$bin/npx" --version) || return 1
+  pnpm=$("$bin/pnpm" --version) || return 1
+  [[ "$npm" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$pnpm" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+     "$npx" == "$npm" && "$npm" == "${1-$npm}" && "$pnpm" == "${2-$pnpm}" ]]
 }
 
 install_node_tools() {
   local prefix="$sdk_root/node/current"
+  local PATH="$prefix/bin:$PATH"
   echo "Installing npm $1 and pnpm $2"
   "$prefix/bin/npm" install -g --prefix "$prefix" --ignore-scripts --no-audit --no-fund "npm@$1" "pnpm@$2"
+  # Older pnpm releases only read npm_config_* variables. Use their installer
+  # defaults file so npm itself never sees an unsupported store-dir option.
+  local pnpmrc="$prefix/lib/node_modules/pnpm/dist/pnpmrc"
+  if [[ -n ${pnpm_config_store_dir:-} && ${2%%.*} -lt 11 && -f "$pnpmrc" ]] &&
+     ! grep -q '^store-dir=' "$pnpmrc"; then
+    printf '\n%s\n' "store-dir=\${pnpm_config_store_dir}" >> "$pnpmrc"
+  fi
   node_tools_match "$1" "$2" || { echo "Could not verify npm $1 and pnpm $2" >&2; return 1; }
+}
+
+restore_node_globals() {
+  # Repair from a fresh distribution. Keep other packages and their launchers
+  # without copying old files into the new npm and pnpm distributions.
+  local old=$1 new=$2 dir item dest
+  for dir in lib/node_modules bin; do
+    for item in "$old/$dir"/*; do
+      [[ -e "$item" || -L "$item" ]] || continue
+      dest="$new/$dir/${item##*/}"
+      [[ -e "$dest" || -L "$dest" ]] || cp -a -- "$item" "$dest"
+    done
+  done
 }
 
 install_node() {
@@ -141,8 +175,11 @@ install_java() {
 
 install_go() {
   local version arch
-  version=$(fetch 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg p "$(requested_prefix "$1")" '[.[].version | ltrimstr("go") | select(. == $p or startswith($p + "."))][0] // empty')
-  [[ -n "$version" ]] || { echo "No Go release matches $1" >&2; return 1; }
+  # Include archived versions for pinned SDKs, but never select a beta or RC.
+  version=$(fetch 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg p "$(requested_prefix "$1")" '
+    [.[] | select(.stable == true) | .version | ltrimstr("go")
+     | select(. == $p or startswith($p + "."))][0] // empty')
+  valid_version go "$version" || { echo "No stable Go release matches $1" >&2; return 1; }
   arch=$(dpkg --print-architecture)
   mkdir -p "$sdk_root/go/$version"
   fetch "https://go.dev/dl/go${version}.linux-${arch}.tar.gz" -o "$scratch/devstation-go.tar.gz"
@@ -213,7 +250,7 @@ for name in "${names[@]}"; do
   esac
   version=${requests[$name]}
   if [[ "$mode" == list ]]; then
-    current=$(installed_version "$name" || true)
+    current=$(installed_version "$name") || current=''
     printf '%-8s %-16s selected %s\n' "$name" "${current:-off}" "${version:-off}"
     continue
   fi
@@ -228,6 +265,21 @@ for name in "${names[@]}"; do
 done
 [[ "$mode" != list ]] || exit 0
 
+# Save the requested selector (for example 24, not the resolved patch) while
+# replacement can still roll back if the home volume is full or read-only.
+save_selection() {
+  local name=$1 requested=$2 pending
+  case "$mode" in
+    install|remove)
+      pending=$(mktemp "$settings/.$name.XXXXXX")
+      if ! printf '%s\n' "$requested" > "$pending" || ! mv -fT -- "$pending" "$settings/$name"; then
+        rm -f -- "$pending"
+        return 1
+      fi ;;
+    reset) rm -f -- "$settings/$name" ;;
+  esac
+}
+
 # Keep the previous working tree until the replacement passes verification.
 # Paths in SDKs (notably Python and rustup) must point at their final location.
 replace_sdk() (
@@ -237,11 +289,19 @@ replace_sdk() (
   scratch=$(mktemp -d)
   previous="$sdk_root/.$name.previous"
   trap 'rm -rf -- "$scratch"' EXIT
-  if [[ -e "$previous" ]]; then
-    rm -rf -- "$target"
-    mv -- "$previous" "$target"
+  if [[ -e "$previous" || -L "$previous" ]]; then
+    # Only the completion marker distinguishes a finished replacement from
+    # an interrupted copy. The next command may request a different version
+    # or fail a probe while the old backup is already partially deleted.
+    if [[ -f "$target/.agent-devstation-complete" ]]; then
+      rm -rf -- "$previous"
+    else
+      rm -rf -- "$target"
+      mv -- "$previous" "$target"
+    fi
   fi
   if [[ -z "$version" ]]; then
+    save_selection "$name" "$2"
     if [[ -e "$target" || -L "$target" ]]; then
       echo "Uninstalling $name (not selected)"
       rm -rf -- "$target"
@@ -249,9 +309,10 @@ replace_sdk() (
     return 0
   fi
   if [[ -f "$target/.agent-devstation-complete" ]]; then
-    current=$(installed_version "$name" || true)
+    current=$(installed_version "$name") || current=''
   fi
   if [[ "$mode" != update && -n "$current" ]] && matches "$current" "$version"; then
+    save_selection "$name" "$2"
     echo "Found $name $current; already installed"
     return 0
   fi
@@ -266,26 +327,38 @@ replace_sdk() (
       fi
     fi
   fi
-  if [[ -n "$current" ]]; then
-    echo "Uninstalling $name $current (requested $version)"
+  if [[ -e "$target" || -L "$target" ]]; then
+    if [[ -n "$current" ]]; then
+      echo "Uninstalling $name $current (requested $version)"
+    else
+      echo "Removing incomplete $name installation"
+    fi
+    # Even a failed version probe can leave a usable SDK and installed packages.
     mv -- "$target" "$previous"
     trap 'rm -rf -- "$scratch" "$target"; mv -- "$previous" "$target"' EXIT
   else
-    if [[ -e "$target" || -L "$target" ]]; then
-      echo "Removing incomplete $name installation"
-      rm -rf -- "$target"
-    fi
     trap 'rm -rf -- "$scratch" "$target"' EXIT
   fi
   previous_version=$current
   if [[ "$name" == node && "$version" == "$previous_version" ]]; then
     # Refresh the package managers on a copy, preserving other global packages
     # and allowing the same EXIT trap to roll back any failure.
-    cp -a -- "$previous" "$target"
+    # The completion marker belongs only to a fully verified installation.
+    # Never copy it into a tree that a restart could observe mid-copy.
+    mkdir "$target"
+    (
+      shopt -s dotglob
+      for item in "$previous"/*; do
+        [[ "$item" == "$previous/.agent-devstation-complete" ]] || cp -a -- "$item" "$target/"
+      done
+    )
     install_node_tools "${node_tools[@]}"
   else
     echo "Installing $name $version"
     "install_$name" "$version"
+    if [[ "$name" == node && -z "$previous_version" && -d "$previous/$version" ]]; then
+      restore_node_globals "$previous/$version" "$target/$version"
+    fi
   fi
   current=$(installed_version "$name") || { echo "Could not verify $name $version" >&2; exit 1; }
   matches "$current" "$version" || { echo "$name installed $current, expected $version" >&2; exit 2; }
@@ -294,7 +367,25 @@ replace_sdk() (
     echo "$name $current already up to date"
     return 0  # The EXIT trap restores the previous tree.
   fi
-  touch "$target/.agent-devstation-complete"
+  # A restart must still restore the backup if interrupted while persisting
+  # the selector. Reserve the marker first and publish it only after the save.
+  local marker old_selector='' had_selector=false
+  marker=$(mktemp "$target/.agent-devstation-pending.XXXXXX")
+  if [[ ( "$mode" == install || "$mode" == reset ) && -f "$settings/$name" ]]; then
+    old_selector=$(<"$settings/$name")
+    had_selector=true
+  fi
+  save_selection "$name" "$2"
+  if ! mv -fT -- "$marker" "$target/.agent-devstation-complete"; then
+    # Match the SDK restored by the EXIT trap. An empty selector means off,
+    # while an absent one inherits the deployment setting.
+    if [[ "$had_selector" == true ]]; then
+      mode=install save_selection "$name" "$old_selector"
+    elif [[ "$mode" == install ]]; then
+      rm -f -- "$settings/$name"
+    fi
+    return 1
+  fi
   trap 'rm -rf -- "$scratch"' EXIT
   rm -rf -- "$previous"
   echo "$name $current ready"
@@ -304,10 +395,4 @@ for name in "${names[@]}"; do
   version=${requests[$name]}
   [[ "$mode" != update || -n "$version" ]] || continue
   replace_sdk "$name" "$version"
-  case "$mode" in
-    install|remove)
-      printf '%s\n' "$version" > "$settings/$name.new"
-      mv "$settings/$name.new" "$settings/$name" ;;
-    reset) rm -f -- "$settings/$name" ;;
-  esac
 done

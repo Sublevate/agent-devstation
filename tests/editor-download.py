@@ -49,21 +49,37 @@ with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Do
     script = script.replace("sleep 2", ":")
     binary.unlink()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    for mode in ("resume", "ignore-range", "corrupt"):
+    for mode in ("resume", "ignore-range", "corrupt", "failed-probe", "failed-activation"):
         requests = []
         root = work / "code-server"
-        root.mkdir(exist_ok=True)
-        (root / ".agent-devstation-version").write_text("0.1.0")
-        result = subprocess.run(["bash", "-c", script], env={**os.environ, "NO_PROXY": "127.0.0.1"},
+        installed = root / "bin/code-server"
+        marker = root / ".agent-devstation-version"
+        env = {**os.environ, "NO_PROXY": "127.0.0.1"}
+        if mode != "resume":
+            marker.write_text("0.1.0")
+        if mode == "failed-probe":
+            marker.write_text("1.2.3")
+            installed.write_text("#!/bin/sh\necho 1.2.3\nexit 42\n")
+        if mode == "failed-activation":
+            installed.write_text("#!/bin/sh\necho 0.1.0\n")
+            (work / "mv").write_text("#!/bin/sh\nexit 37\n")
+            (work / "mv").chmod(0o755)
+            env["PATH"] = f"{work}:{env['PATH']}"
+        result = subprocess.run(["bash", "-c", script], env=env,
                                 capture_output=True, text=True)
         assert not (work / ".agent-devstation-code-server-staging").exists()
         if mode == "corrupt":
             assert result.returncode != 0 and len(requests) == 6, result.stderr
-            assert (root / ".agent-devstation-version").read_text() == "0.1.0"
+            assert marker.read_text() == "0.1.0"
+        elif mode == "failed-activation":
+            assert result.returncode == 37, result.stderr
+            assert marker.read_text() == "0.1.0"
+            assert subprocess.check_output([work / "link", "--version"], text=True).strip() == "0.1.0"
         else:
             assert result.returncode == 0, result.stderr
-            assert requests == [None, f"bytes={half}-"] + ([None] if mode == "ignore-range" else [])
-            assert (work / "link").resolve() == root / "bin/code-server"
-            assert (root / ".agent-devstation-version").read_text().strip() == "1.2.3"
+            assert requests == [None, f"bytes={half}-"] + ([] if mode == "resume" else [None])
+            assert (work / "link").resolve() == installed
+            assert marker.read_text().strip() == "1.2.3"
+            assert subprocess.check_output([installed, "--version"], text=True).strip() == "1.2.3"
         print(f"Editor download test passed: {mode}")
     server.shutdown()

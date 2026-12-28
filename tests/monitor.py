@@ -2,6 +2,7 @@
 import io
 import os
 import runpy
+import stat
 import subprocess
 import sys
 import unittest
@@ -45,11 +46,22 @@ class Recovery(unittest.TestCase):
         connect = MagicMock()
         client = connect.return_value.__enter__.return_value
         client.recv.side_effect = ['{"id": 1}', '{"id": 2, "result":{"status":"connected"}}']
-        with patch.dict(globals_, socket=Mock(), unix_connect=connect):
+        socket = Mock()
+        socket.stat.return_value.st_mode = stat.S_IFSOCK
+        with patch.dict(globals_, socket=socket, unix_connect=connect):
             self.assertEqual(runtime["remote_status"](), "connected")
             self.assertIn("remoteControl/status/read", client.send.call_args.args[0])
             connect.side_effect = ConnectionRefusedError()
             self.assertEqual(runtime["remote_status"](), "offline")
+
+    def test_inaccessible_socket_is_not_a_disconnect(self):
+        socket = Mock()
+        socket.stat.side_effect = [FileNotFoundError(), PermissionError(), OSError()]
+        with patch.dict(globals_, socket=socket, unix_connect=Mock()):
+            self.assertEqual(runtime["remote_status"](), "offline")
+            self.assertEqual(runtime["remote_status"](), "unknown")
+            self.assertEqual(runtime["remote_status"](), "unknown")
+            globals_["unix_connect"].assert_not_called()
 
     def test_commands(self):
         run = Mock(return_value=0)
@@ -69,6 +81,18 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.simulate("errored", True, "quota"), 1)
         self.assertEqual(self.simulate("errored", True, "authentication"), 1)
 
+    def test_failed_restart_keeps_recovery_enabled(self):
+        for responses in ([42], [0, 42]):
+            run = Mock(side_effect=responses)
+            with patch.dict(globals_, run=run, remote_status=lambda: "connected"):
+                self.assertEqual(runtime["main"](["codex", "restart"]), 42)
+            self.assertEqual(run.call_args_list[0].args, (runtime["native_codex"], "remote-control", "stop"))
+            if len(responses) == 2:
+                self.assertEqual(run.call_args.args, ("codex", "remote-control", "start"))
+        with patch.dict(globals_, run=Mock(return_value=0)):
+            self.assertEqual(runtime["main"](["codex", "stop"]), 0)
+            globals_["run"].assert_called_once_with("codex", "remote-control", "stop", timeout=60)
+
     def test_respect_stop_and_unknown_protocol(self):
         self.assertEqual(self.simulate("offline", False, "runtime"), 0)
         self.assertEqual(self.simulate("unknown", True, "runtime"), 0)
@@ -84,6 +108,27 @@ class Recovery(unittest.TestCase):
                 globals_, HTTPServer=Mock(side_effect=OSError)):
             self.assertIsNone(runtime["metrics_server"]())
 
+    def test_unknown_status_does_not_report_disconnected(self):
+        server = Mock()
+        with patch.dict(globals_, sandbox=lambda: True, volumes=lambda: []):
+            self.assertEqual(self.simulate("unknown", True, "runtime", server), 0)
+        self.assertIn(b"devstation_remote_requested 1\n", server.payload)
+        self.assertIn(b"devstation_remote_probe_error 1\n", server.payload)
+        self.assertNotIn(b"\ndevstation_remote_connected ", server.payload)
+
+    def test_storage_errors_are_isolated(self):
+        usage = Mock(used=98, free=2)
+        with patch("shutil.disk_usage", side_effect=[OSError("private path"), usage,
+                                                     FileNotFoundError(), usage]):
+            text = runtime["metrics_payload"](False, "offline", 1, True, 0, {}).decode()
+        self.assertIn('devstation_storage_probe_error{volume="home"} 1\n', text)
+        self.assertNotIn('devstation_storage_used_ratio{volume="home"}', text)
+        for name in ("workspaces", "tmp"):
+            self.assertIn(f'devstation_storage_probe_error{{volume="{name}"}} 0\n', text)
+            self.assertIn(f'devstation_storage_used_ratio{{volume="{name}"}} 0.98000\n', text)
+        self.assertNotIn('volume="cache"', text)
+        self.assertNotIn("private path", text)
+
     def test_metrics_http(self):
         with patch.dict(os.environ, DEVSTATION_METRICS="true", AGENT_DEVSTATION_VSCODE_PASSWORD="secret-marker"):
             server = runtime["metrics_server"](("127.0.0.1", 0))
@@ -98,10 +143,11 @@ class Recovery(unittest.TestCase):
             response = client.getresponse()
             self.assertEqual(response.status, 200)
             text = response.read().decode()
-            self.assertEqual(text.count("# HELP devstation_"), 7)
-            self.assertEqual(text.count("# TYPE devstation_"), 7)
+            self.assertEqual(text.count("# HELP devstation_"), 9)
+            self.assertEqual(text.count("# TYPE devstation_"), 9)
             for sample in ["remote_requested 1", "remote_connected 0", "monitor_timestamp_seconds 1",
-                           "sandbox_ready 1", "consecutive_retries 1", 'recovery_total{result="quota"} 1',
+                           "remote_probe_error 0", "sandbox_ready 1", "consecutive_retries 1",
+                           'recovery_total{result="quota"} 1', 'storage_probe_error{volume="home"} 0',
                            'storage_used_ratio{volume="home"} 0.12500']:
                 self.assertIn(f"devstation_{sample}\n", text)
             self.assertNotIn("secret-marker", text)
@@ -112,6 +158,17 @@ class Recovery(unittest.TestCase):
 
 
 class Diagnostics(unittest.TestCase):
+    def test_storage_failure_is_reported_without_hiding_other_checks(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch.dict(
+                globals_, volumes=lambda: [("home", None), ("tmp", 0.1)],
+                remote_status=lambda: "connected", sandbox=lambda: True, check=Mock(return_value=True),
+                shutil=Mock()
+        ), redirect_stdout(output):
+            self.assertEqual(runtime["doctor"](), 1)
+        self.assertRegex(output.getvalue(), r"home\s+storage check failed")
+        self.assertRegex(output.getvalue(), r"tmp\s+10% used")
+
     def test_optional_permissions(self):
         calls = Mock(side_effect=[
             subprocess.CompletedProcess([], 0, "applications.argoproj.io\nvolumes.longhorn.io\n", ""),
@@ -133,6 +190,19 @@ class Diagnostics(unittest.TestCase):
             self.assertIn(f"--namespace={name}", command.args[0])
             self.assertIn("--request-timeout=5s", command.args[0])
             self.assertEqual(command.kwargs["timeout"], 7)
+
+    def test_partial_discovery_checks_known_resources(self):
+        replies = [
+            subprocess.CompletedProcess([], 1, "pods\napplications.argoproj.io\n", "unrelated API failed"),
+            subprocess.CompletedProcess([], 0, "yes\n", ""),
+        ]
+        with patch.dict(os.environ, {}, clear=True), patch("subprocess.run", side_effect=replies) as command:
+            self.assertEqual(list(runtime["optional_apis"]()), [
+                ("Argo CD applications", "API detected, list allowed in argocd"),
+                ("Longhorn volumes", "discovery unavailable"),
+            ])
+            self.assertEqual(command.call_count, 2)
+            self.assertIn("applications.argoproj.io", command.call_args.args[0])
 
     def test_optional_discovery(self):
         for reply, expected in [

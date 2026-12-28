@@ -1,5 +1,6 @@
-{{- if .Values.clusterAccess.enabled }}
+{{- if and .Values.clusterAccess .Values.clusterAccess.enabled }}
 {{- $name := include "agent-devstation.fullname" . }}
+{{- if not .Values.clusterAccess.existingConfigMap }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -27,6 +28,7 @@ data:
           user: workstation
           namespace: {{ .Release.Namespace | quote }}
     current-context: workstation
+{{- end }}
 {{- if not .Values.serviceAccountName }}
 ---
 apiVersion: v1

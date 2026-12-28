@@ -23,8 +23,8 @@ installed_version() {
 }
 
 if [[ -f "$version_file" && "$(< "$version_file")" == "$version" && -x "$editor_bin" ]] \
-  && [[ "$(installed_version "$editor_bin")" == "$version" ]]; then
-  ln -sfn "$editor_bin" /usr/local/bin/code-server
+  && installed=$(installed_version "$editor_bin") && [[ "$installed" == "$version" ]]; then
+  ln -sfnT "$editor_bin" /usr/local/bin/code-server
   echo "Found code-server $version; already installed"
   exit 0
 fi
@@ -56,7 +56,13 @@ tar -xzf "$archive" --strip-components=1 -C "$stage/release"
 installed=$(installed_version "$stage/release/bin/code-server")
 [[ "$installed" == "$version" ]] || { echo "Unexpected code-server version: $installed" >&2; exit 1; }
 printf '%s\n' "$version" > "$stage/release/.agent-devstation-version"
-rm -rf -- "$root"
-mv "$stage/release" "$root"
-ln -sfn "$editor_bin" /usr/local/bin/code-server
+# Both paths live on /opt. Exchange the directories in one rename so a failed
+# activation leaves the old editor intact and cleanup only removes the loser.
+if [[ -e "$root" || -L "$root" ]]; then
+  ln -sfnT "$editor_bin" /usr/local/bin/code-server
+  mv -T --exchange --no-copy -- "$stage/release" "$root"
+else
+  mv -T --no-copy -- "$stage/release" "$root"
+  ln -sfnT "$editor_bin" /usr/local/bin/code-server
+fi
 echo "code-server $version ready"

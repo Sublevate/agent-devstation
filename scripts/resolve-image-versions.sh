@@ -80,7 +80,8 @@ codex=$(jq -er '.tag_name | capture("^rust-v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)
 
 fetch https://api.github.com/repos/astral-sh/uv/releases/latest "$tmp/uv.json"
 jq -e '(.draft == false and .prerelease == false) and
-  ([.assets[].name] | contains(["uv-x86_64-unknown-linux-gnu.tar.gz", "uv-aarch64-unknown-linux-gnu.tar.gz"]))' \
+  ([.assets[].name] | index("uv-x86_64-unknown-linux-gnu.tar.gz") != null and
+                     index("uv-aarch64-unknown-linux-gnu.tar.gz") != null)' \
   "$tmp/uv.json" >/dev/null || { echo 'Latest stable uv release must provide AMD64 and ARM64 Linux binaries' >&2; exit 1; }
 uv=$(jq -er '.tag_name | capture("^v?(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$").version' "$tmp/uv.json")
 

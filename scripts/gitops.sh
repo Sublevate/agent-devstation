@@ -16,8 +16,13 @@ case ${1:-help} in
     [[ "$3" != -* && "$3" != @* ]] || exit 2
     git check-ref-format --branch "$3" >/dev/null
     repo=$(git -C "$2" rev-parse --show-toplevel)
+    root=$(realpath -m "$root")
+    project=${repo##*/}
+    if [[ "$repo" == "$root/"* ]]; then
+      project=${repo#"$root"/}
+    fi
     git -C "$repo" fetch origin HEAD
-    git -C "$repo" worktree add -b "$3" "$root/.worktrees/${repo##*/}/$3" FETCH_HEAD
+    git -C "$repo" worktree add -b "$3" "$root/.worktrees/$project/$3" FETCH_HEAD
     exit ;;
   validate)
     [[ $# -ge 2 ]] || { usage >&2; exit 2; }
@@ -34,10 +39,20 @@ case ${1:-help} in
   *) usage >&2; exit 2 ;;
 esac
 project=${2:?Project name required}
-[[ "$project" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || exit 2
-record=$state/$project.json
+if [[ "$project" =~ [[:cntrl:]] || ! "$project" =~ [^[:space:]] || "/$project/" =~ /(\.{1,2})?/ ]]; then
+  echo 'Use a relative project name as listed by devstation projects.' >&2
+  exit 2
+fi
+# Keep existing records and locks. Encode other checkout names as a single
+# filename so nested paths, linked worktrees and spaces cannot collide.
+key=$project
+if [[ ! "$project" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,249}$ ]]; then
+  digest=$(printf '%s' "$project" | sha256sum)
+  key=".project-${digest%% *}"
+fi
+record=$state/$key.json
 if [[ $1 == resume ]]; then jq . "$record"; exit; fi
-exec 8>>"$state/$project.lock"
+exec 8>>"$state/$key.lock"
 flock -n 8 || { echo 'Project checkpoint busy' >&2; exit 1; }
 scratch=$(mktemp "$state/.checkpoint.XXXXXXXX")
 trap 'rm -f -- "$scratch"' EXIT
@@ -70,7 +85,7 @@ save "Waiting for PR checks"
 timeout 20m gh pr checks "$pr" -R "$repo" --watch --interval 20 --fail-fast
 save "Waiting for merge"
 revision=$(gh pr view "$pr" -R "$repo" --json mergeCommit --jq '.mergeCommit.oid // empty')
-[[ "$revision" =~ ^[a-f0-9]{40}$ ]] || { echo "PR awaiting merge. Run devstation retry $project after merge."; exit 1; }
+[[ "$revision" =~ ^[a-f0-9]{40}$ ]] || { printf 'PR awaiting merge. Run devstation retry %q after merge.\n' "$project"; exit 1; }
 save "Waiting for Argo CD to deploy $revision"
 for attempt in {1..60}; do
   info=$(kubectl --request-timeout=10s get applications.argoproj.io "$app" -n argocd -o json)

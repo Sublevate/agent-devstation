@@ -1,24 +1,119 @@
-{{- if not (kindIs "bool" .Values.clusterAccess.enabled) }}
+{{- if or (not (kindIs "string" .Values.codex.cleanupTimezone)) (empty (trim .Values.codex.cleanupTimezone)) }}
+{{- fail "Set codex.cleanupTimezone to an IANA time zone" }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.editor.enabled) }}
+{{- fail "editor.enabled must be a boolean" }}
+{{- end }}
+{{- /* YAML can strip digits from names and treat 0 or false as an absent resource. */ -}}
+{{- $identifiers := dict
+      "serviceAccountName" .Values.serviceAccountName
+      "storage.className" .Values.storage.className
+      "storage.home.existingClaim" .Values.storage.home.existingClaim
+      "storage.workspaces.existingClaim" .Values.storage.workspaces.existingClaim
+      "image.digest" .Values.image.digest }}
+{{- range $key, $value := $identifiers }}
+{{- if and (ne $value nil) (not (typeIs "string" $value)) }}
+{{- fail (printf "Quote %s in your values file or use --set-string to preserve its exact value." $key) }}
+{{- end }}
+{{- end }}
+{{- if or (not (typeIs "string" .Values.image.repository)) (empty (trim .Values.image.repository)) }}
+{{- fail "Set image.repository to a nonempty string." }}
+{{- end }}
+{{- if and (not .Values.image.digest) (or (not (typeIs "string" .Values.image.tag)) (empty (trim .Values.image.tag))) }}
+{{- fail "Set image.tag to a nonempty string. Quote image.tag in your values file or use --set-string." }}
+{{- end }}
+{{- $homeClaim := include "agent-devstation.claimName" (dict "root" . "name" "home" "claim" .Values.storage.home) }}
+{{- $workspacesClaim := include "agent-devstation.claimName" (dict "root" . "name" "workspaces" "claim" .Values.storage.workspaces) }}
+{{- if eq $homeClaim $workspacesClaim }}
+{{- fail "Use separate persistent volume claims for storage.home and storage.workspaces. Both mounts would expose the same files." }}
+{{- end }}
+{{- /* --reuse-values can omit sections introduced after a release was installed. */ -}}
+{{- $cluster := .Values.clusterAccess | default (dict "enabled" false) }}
+{{- if not (kindIs "bool" $cluster.enabled) }}
 {{- fail "clusterAccess.enabled must be a boolean" }}
 {{- end }}
-{{- $monitoring := .Values.monitoring }}
+{{- if and (ne $cluster.existingConfigMap nil) (not (kindIs "string" $cluster.existingConfigMap)) }}
+{{- fail "clusterAccess.existingConfigMap must be a string" }}
+{{- end }}
+{{- if $cluster.existingConfigMap }}
+{{- if not $cluster.enabled }}
+{{- fail "Enable clusterAccess.enabled before setting clusterAccess.existingConfigMap" }}
+{{- end }}
+{{- if or (gt (len $cluster.existingConfigMap) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $cluster.existingConfigMap)) }}
+{{- fail "clusterAccess.existingConfigMap must be a valid ConfigMap name" }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.sdk.dockerCliEnabled) }}
+{{- fail "sdk.dockerCliEnabled must be a boolean" }}
+{{- end }}
+{{- if and (ne .Values.dockerImageCleanup nil) (not (kindIs "map" .Values.dockerImageCleanup)) }}
+{{- fail "dockerImageCleanup must be a map" }}
+{{- end }}
+{{- $cleanup := mergeOverwrite (dict "days" 7) (.Values.dockerImageCleanup | default dict) }}
+{{- if and (hasKey $cleanup "enabled") (not (deepEqual $cleanup.enabled .Values.sdk.dockerCliEnabled)) }}
+{{- fail "Remove dockerImageCleanup.enabled. Image cleanup is mandatory when sdk.dockerCliEnabled is true and unavailable otherwise." }}
+{{- end }}
+{{- if .Values.sdk.dockerCliEnabled }}
+{{- if not (regexMatch "^[1-9][0-9]{0,3}$" (toString $cleanup.days)) }}
+{{- fail "dockerImageCleanup.days must be between 1 and 9999" }}
+{{- end }}
+{{- end }}
+{{- $monitoring := .Values.monitoring | default (dict "enabled" false) }}
 {{- range $setting := list $monitoring $monitoring.podMonitor $monitoring.prometheusRule $monitoring.grafanaDashboard }}
-{{- if not (kindIs "bool" $setting.enabled) }}
+{{- if and (ne $setting nil) (not (kindIs "bool" $setting.enabled)) }}
 {{- fail "Monitoring enabled flags must be booleans" }}
 {{- end }}
-{{- if and $setting.enabled (not $monitoring.enabled) }}
+{{- if and $setting $setting.enabled (not $monitoring.enabled) }}
 {{- fail "Enable monitoring.enabled before selecting monitoring integrations" }}
 {{- end }}
 {{- end }}
+{{- if and $cluster.existingConfigMap $monitoring.grafanaDashboard $monitoring.grafanaDashboard.enabled (eq $cluster.existingConfigMap (printf "%s-dashboard" (include "agent-devstation.fullname" .))) }}
+{{- fail "clusterAccess.existingConfigMap conflicts with the Grafana dashboard ConfigMap. Choose a different kubeconfig name." }}
+{{- end }}
+{{- $cacheDirs := dict "UV_CACHE_DIR" "uv" "PIP_CACHE_DIR" "pip" "npm_config_cache" "npm" "pnpm_config_store_dir" "pnpm-store" "XDG_CACHE_HOME" "xdg" }}
+{{- $sdks := dict "PYTHON" .Values.sdk.python "NODE" .Values.sdk.node "DOTNET" .Values.sdk.dotnet "JAVA" .Values.sdk.java "GO" .Values.sdk.go "RUST" .Values.sdk.rust }}
+{{- /* YAML can silently turn 3.10 into 3.1. Allow integer majors, require strings for dotted versions. */ -}}
+{{- range $key, $version := $sdks }}
+{{- if and (ne $version nil) (not (typeIs "string" $version)) (not (regexMatch "^[0-9]+$" (toString $version))) }}
+{{- fail (printf "Quote sdk.%s in your values file to preserve the exact version, or use \"\" to disable it." (lower $key)) }}
+{{- end }}
+{{- end }}
+{{- $extraNames := dict }}
 {{- range .Values.extraEnv }}
-{{- if or (and $.Values.clusterAccess.enabled (eq .name "KUBECONFIG")) (and $monitoring.enabled (eq .name "DEVSTATION_METRICS")) }}
+{{- if or (not (kindIs "string" .name)) (empty (trim .name)) }}
+{{- fail "Specify a nonempty name for each extraEnv entry" }}
+{{- end }}
+{{- if hasKey $extraNames .name }}{{ fail (printf "Specify %s only once in extraEnv" .name) }}{{ end }}
+{{- $_ := set $extraNames .name true }}
+{{- if and $.Values.sdk.dockerCliEnabled (eq .name "DOCKER_HOST") }}
+{{- if and .valueFrom (hasKey . "value") }}{{ fail "Specify DOCKER_HOST with either value or valueFrom" }}{{ end }}
+{{- if and (not .valueFrom) (or (not (kindIs "string" .value)) (empty (trim .value))) }}
+{{- fail "Specify a nonempty DOCKER_HOST value or valueFrom for image cleanup" }}
+{{- end }}
+{{- end }}
+{{- if or (hasKey $cacheDirs .name)
+          (and (hasPrefix "AGENT_DEVSTATION_SDK_" .name) (hasKey $sdks (trimPrefix "AGENT_DEVSTATION_SDK_" .name)))
+          (eq .name "AGENT_DEVSTATION_UID" "AGENT_DEVSTATION_GID" "DEVSTATION_CACHE_DAYS")
+          (eq .name "AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED")
+          (and $.Values.editor.enabled (eq .name "AGENT_DEVSTATION_VSCODE_PASSWORD"))
+          (eq .name "AGENT_DEVSTATION_FFMPEG_ENABLED" "AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED" "AGENT_DEVSTATION_PLAYWRIGHT_VERSION")
+          (eq .name "AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE" "AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS")
+          (eq .name "AGENT_DEVSTATION_DOCKER_CLI_ENABLED")
+          (eq .name "AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_ENABLED" "AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_DAYS")
+          (and (ne $.Values.codex.cleanupIntervalSeconds nil) (eq .name "AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS"))
+          (and $cluster.enabled (eq .name "KUBECONFIG"))
+          (and $monitoring.enabled (eq .name "DEVSTATION_METRICS")) }}
 {{- fail (printf "Remove %s from extraEnv when the chart configures it" .name) }}
 {{- end }}
+{{- end }}
+{{- if and .Values.sdk.dockerCliEnabled (not (hasKey $extraNames "DOCKER_HOST")) }}
+{{- fail "Set DOCKER_HOST in extraEnv to a dedicated Docker daemon. Enabling Docker requires daily image cleanup." }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "agent-devstation.fullname" . }}
+  name: {{ include "agent-devstation.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "agent-devstation.labels" . | nindent 4 }}
 spec:
@@ -40,7 +135,7 @@ spec:
       automountServiceAccountToken: false
       {{- if .Values.serviceAccountName }}
       serviceAccountName: {{ .Values.serviceAccountName | quote }}
-      {{- else if .Values.clusterAccess.enabled }}
+      {{- else if $cluster.enabled }}
       serviceAccountName: {{ include "agent-devstation.fullname" . }}-reader
       {{- end }}
       {{- with .Values.imagePullSecrets }}
@@ -66,13 +161,14 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
-              add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+              # PID 1 (tini) forwards termination signals after the child switches to dev.
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
             {{- with .Values.security.appArmorProfile }}
             appArmorProfile:
               {{- toYaml . | nindent 14 }}
             {{- end }}
           env:
-            {{- if .Values.clusterAccess.enabled }}
+            {{- if $cluster.enabled }}
             - name: KUBECONFIG
               value: /run/agent-devstation/agent/kubeconfig
             {{- end }}
@@ -82,7 +178,7 @@ spec:
             {{- end }}
             - name: DEVSTATION_CACHE_DAYS
               value: {{ .Values.storage.cacheDays | quote }}
-            {{- range $var, $dir := dict "UV_CACHE_DIR" "uv" "PIP_CACHE_DIR" "pip" "npm_config_cache" "npm" "pnpm_config_store_dir" "pnpm-store" "XDG_CACHE_HOME" "xdg" }}
+            {{- range $var, $dir := $cacheDirs }}
             - name: {{ $var }}
               value: /var/cache/devstation/{{ $dir }}
             {{- end }}
@@ -99,12 +195,14 @@ spec:
                   name: {{ required "editor.existingSecret is required when editor.enabled is true" .Values.editor.existingSecret | quote }}
                   key: {{ .Values.editor.passwordKey | quote }}
             {{- end }}
-            {{- range $key, $value := dict "PYTHON" .Values.sdk.python "NODE" .Values.sdk.node "DOTNET" .Values.sdk.dotnet "JAVA" .Values.sdk.java "GO" .Values.sdk.go "RUST" .Values.sdk.rust }}
+            {{- range $key, $value := $sdks }}
             - name: AGENT_DEVSTATION_SDK_{{ $key }}
               value: {{ $value | quote }}
             {{- end }}
             - name: AGENT_DEVSTATION_DOCKER_CLI_ENABLED
               value: {{ .Values.sdk.dockerCliEnabled | quote }}
+            - name: AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_DAYS
+              value: {{ $cleanup.days | quote }}
             - name: AGENT_DEVSTATION_FFMPEG_ENABLED
               value: {{ .Values.sdk.ffmpegEnabled | quote }}
             - name: AGENT_DEVSTATION_PLAYWRIGHT_CHROMIUM_ENABLED
@@ -113,8 +211,12 @@ spec:
               value: {{ .Values.sdk.playwrightVersion | quote }}
             - name: AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS
               value: {{ .Values.codex.keepPreviousReleases | quote }}
+            - name: AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE
+              value: {{ .Values.codex.cleanupTimezone | quote }}
+            {{- if ne .Values.codex.cleanupIntervalSeconds nil }}
             - name: AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS
               value: {{ .Values.codex.cleanupIntervalSeconds | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -149,7 +251,7 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            {{- if .Values.clusterAccess.enabled }}
+            {{- if $cluster.enabled }}
             - name: agent-access
               mountPath: /run/agent-devstation/agent
               readOnly: true
@@ -168,7 +270,7 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        {{- if .Values.clusterAccess.enabled }}
+        {{- if $cluster.enabled }}
         - name: agent-access
           projected:
             defaultMode: 0440
@@ -182,7 +284,7 @@ spec:
                     - key: ca.crt
                       path: ca.crt
               - configMap:
-                  name: {{ include "agent-devstation.fullname" . }}-kubeconfig
+                  name: {{ $cluster.existingConfigMap | default (printf "%s-kubeconfig" (include "agent-devstation.fullname" .)) | quote }}
                   items:
                     - key: kubeconfig
                       path: kubeconfig
@@ -195,10 +297,10 @@ spec:
             sizeLimit: {{ .Values.storage.tmpSize | quote }}
         - name: home
           persistentVolumeClaim:
-            claimName: {{ include "agent-devstation.claimName" (dict "root" . "name" "home" "claim" .Values.storage.home) }}
+            claimName: {{ $homeClaim | quote }}
         - name: workspaces
           persistentVolumeClaim:
-            claimName: {{ include "agent-devstation.claimName" (dict "root" . "name" "workspaces" "claim" .Values.storage.workspaces) }}
+            claimName: {{ $workspacesClaim | quote }}
         - name: shared-memory
           emptyDir:
             medium: Memory

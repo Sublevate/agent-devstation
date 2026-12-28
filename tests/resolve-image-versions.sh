@@ -44,6 +44,11 @@ else
   cp "$output" "$RESOLVER_CACHE/$cache_key"
 fi
 case "${RESOLVER_FAULT-}" in
+  uv-checksum-only)
+    if [[ "$url" == https://api.github.com/repos/astral-sh/uv/releases/latest ]]; then
+      jq '.assets |= map(.name += ".sha256")' "$output" > "$output.tmp"
+      mv "$output.tmp" "$output"
+    fi ;;
   checksum)
     [[ "$url" != "$RESOLVER_TARGET"*/Packages.gz ]] || printf 'corrupted' >> "$output"
     ;;
@@ -106,6 +111,12 @@ for fault in prerelease missing-arm64 bad-sha; do
 done
 GH_TOKEN=resolver-test-token RESOLVER_FAULT=fallback bash scripts/resolve-image-versions.sh > "$review_dir/fallback"
 grep -qx 'codex=1.2.3' "$review_dir/fallback"
+if RESOLVER_FAULT=uv-checksum-only bash scripts/resolve-image-versions.sh > "$review_dir/output" 2> "$review_dir/error"; then
+  echo 'Resolver accepted uv checksums without the archives' >&2
+  exit 1
+fi
+test ! -s "$review_dir/output"
+grep -q 'Latest stable uv release must provide' "$review_dir/error"
 for fault in checksum signature; do
   for target in https://cli.github.com/packages https://downloads.claude.ai/claude-code/apt; do
     if RESOLVER_FAULT="$fault" RESOLVER_TARGET="$target" \

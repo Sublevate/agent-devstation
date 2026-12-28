@@ -13,11 +13,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash tests/codex-package-cleanup.sh
+      - run: bash tests/docker-image-cleanup.sh
       - run: python3 tests/editor-download.py
       - run: bash tests/scan-summary.sh
+      - run: bash tests/publish-nightly.sh
+      - run: bash tests/publish-release.sh
       - run: bash tests/gitops.sh
       - uses: azure/setup-helm@v4
       - run: bash tests/helm-chart.sh
+      - run: bash tests/monitoring-rules.sh
 
   image-versions:
     runs-on: ubuntu-26.04
@@ -42,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - run: docker compose config -q
+      - run: AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE=UTC docker compose config -q
       - name: Load bubblewrap AppArmor profile
         run: |
           test -f /etc/apparmor.d/bwrap-userns-restrict
@@ -72,20 +76,23 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: docker/login-action@v4
+        id: registry
+        continue-on-error: true
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Compare amd64 image against the base revision
+      - if: steps.registry.outcome == 'failure'
+        run: echo "::warning::Registry login failed. Trying an anonymous baseline scan."
+      - name: Scan amd64 image and compare with the base when available
+        id: scan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_DIGEST: ${{ vars.DEVSTATION_BASELINE_DIGEST }}
         run: bash scripts/scan-images.sh compare amd64 agent-devstation:ci
-        id: scan
-        continue-on-error: true
-      - if: steps.scan.outcome == 'failure'
-        run: echo "::warning::Image comparison incomplete. Check the Trivy logs."
-      - run: IMAGE=agent-devstation:ci bash tests/smoke.sh
+      - name: Smoke-test amd64 even if the scanner failed
+        if: success() || (failure() && steps.scan.outcome == 'failure')
+        run: IMAGE=agent-devstation:ci bash tests/smoke.sh
 
   arm64-build:
     needs: image-versions
@@ -123,17 +130,20 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: docker/login-action@v4
+        id: registry
+        continue-on-error: true
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Compare arm64 image against the base revision
+      - if: steps.registry.outcome == 'failure'
+        run: echo "::warning::Registry login failed. Trying an anonymous baseline scan."
+      - name: Scan arm64 image and compare with the base when available
+        id: scan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_DIGEST: ${{ vars.DEVSTATION_BASELINE_DIGEST }}
         run: bash scripts/scan-images.sh compare arm64 agent-devstation:ci
-        id: scan
-        continue-on-error: true
-      - if: steps.scan.outcome == 'failure'
-        run: echo "::warning::Image comparison incomplete. Check the Trivy logs."
-      - run: IMAGE=agent-devstation:ci bash tests/smoke.sh
+      - name: Smoke-test arm64 even if the scanner failed
+        if: success() || (failure() && steps.scan.outcome == 'failure')
+        run: IMAGE=agent-devstation:ci bash tests/smoke.sh

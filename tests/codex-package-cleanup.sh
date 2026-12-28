@@ -9,6 +9,39 @@ daemon=$CODEX_HOME/packages/app-server-daemon
 releases=$daemon/releases
 suffix=x86_64-unknown-linux-musl
 cleanup=scripts/cleanup-codex-packages.sh
+unset AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE
+
+# Stop at the first sleep so the real watcher can be tested at fixed instants.
+mkdir "$work/clock"
+printf '%s\n' '#!/bin/sh' 'echo "$NOW"' > "$work/clock/date"
+printf '%s\n' '#!/bin/sh' 'echo "$1"' 'exit 1' > "$work/clock/sleep"
+chmod +x "$work/clock/"*
+check_delay() {
+  local now delay
+  now=$(date -u -d "$1" +%s)
+  delay=$(NOW="$now" PATH="$work/clock:$PATH" bash "$cleanup" --watch)
+  [[ "$delay" == "$2" ]] || { echo "Expected $2 seconds at $1 UTC, got $delay" >&2; exit 1; }
+}
+for interval in '' 600; do
+  for zone in '' Invalid/Zone; do
+    if AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE="$zone" AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS="$interval" \
+        PATH="$work/clock:$PATH" NOW=0 bash "$cleanup" --watch 2>"$work/invalid.log"; then exit 1; fi
+    grep -q 'AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE' "$work/invalid.log"
+  done
+done
+export AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE=Europe/Helsinki
+check_delay '2026-01-15 00:59:59' 1
+check_delay '2026-07-14 23:59:59' 1
+check_delay '2026-01-15 01:00:01' 86399
+# Helsinki skips 03:00 in March and repeats it in October.
+check_delay '2026-03-29 00:59:59' 1
+check_delay '2026-03-29 01:00:00' 82800
+check_delay '2026-10-25 00:00:00' 90000
+check_delay '2026-10-25 01:00:00' 86400
+AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE=UTC check_delay '2026-01-15 00:00:00' 10800
+AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS=0 check_delay '2026-01-15 00:00:00' ''
+AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS=600 check_delay '2026-01-15 00:00:00' 600
+AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE=Asia/Kathmandu check_delay '2026-01-14 21:14:59' 1
 
 for version in 0.1.0 0.2.0 0.3.0 0.4.0 0.5.0 0.6.0; do
   mkdir -p "$releases/$version-$suffix/bin"

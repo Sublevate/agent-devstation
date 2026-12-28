@@ -19,7 +19,7 @@ RUN apt-get update \
     && apt-get upgrade -y --with-new-pkgs --no-install-recommends \
     && apt-get install -y --no-install-recommends \
       ffmpeg python3 dnsutils iproute2 netcat-openbsd openssl gettext-base file lsof strace imagemagick poppler-utils \
-      bash bubblewrap ca-certificates curl git gnupg gosu jq openssh-client procps \
+      bash bubblewrap ca-certificates curl git gnupg gosu jq openssh-client procps tzdata \
       sudo passwd tar tini unzip util-linux xz-utils zstd build-essential libicu78 libssl3t64 \
     && rm -rf /var/lib/apt/lists/* \
     && if id -u ubuntu >/dev/null 2>&1; then usermod -l dev -d /home/dev -m ubuntu && groupmod -n dev ubuntu; else useradd -m -u 1000 -s /bin/bash dev; fi \
@@ -81,7 +81,8 @@ ENV PATH="${PATH}:/opt/sdk/docker:/opt/sdk/bin"
 COPY scripts/entrypoint.sh scripts/install-sdks.sh scripts/resolve-node-tools.cjs \
      scripts/install-editor.sh scripts/resolve-editor.sh \
      scripts/install-docker-cli.sh scripts/install-ffmpeg.sh scripts/install-playwright-browser.sh \
-     scripts/cleanup-codex-packages.sh scripts/healthcheck.sh scripts/gitops.sh scripts/maintenance.sh \
+     scripts/cleanup-codex-packages.sh scripts/cleanup-docker-images.sh scripts/cleanup-schedule.sh \
+     scripts/healthcheck.sh scripts/gitops.sh scripts/maintenance.sh \
      /usr/local/lib/agent-devstation/
 COPY scripts/codex.sh /usr/local/bin/codex
 COPY scripts/devstation.py /usr/local/bin/devstation

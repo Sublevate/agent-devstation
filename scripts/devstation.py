@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ intent = codex / ".agent-devstation-remote-control-enabled"
 socket = codex / "app-server-control/app-server-control.sock"
 heartbeat = Path("/run/agent-devstation/monitor/heartbeat")
 lib = Path("/usr/local/lib/agent-devstation")
+native_codex = "/opt/codex/packages/standalone/current/bin/codex"
 cluster_tools = "kubectl helm kustomize kubectx kubens argocd talosctl yq jq".split()
 usage = {
     "status": "status",
@@ -48,7 +50,8 @@ usage = {
 
 def remote_status():
     try:
-        if not socket.is_socket():
+        # Path.is_socket() also returns False when the directory is unreadable.
+        if not stat.S_ISSOCK(socket.stat().st_mode):
             return "offline"
         with unix_connect(str(socket), open_timeout=3, close_timeout=1) as client:
             client.send(json.dumps({"id": 1, "method": "initialize", "params": {
@@ -65,7 +68,7 @@ def remote_status():
                 elif reply.get("id") == 2:
                     status = reply["result"]["status"]
                     return status if status in ("connected", "connecting", "disabled", "errored") else "unknown"
-    except ConnectionRefusedError:
+    except (FileNotFoundError, ConnectionRefusedError):
         return "offline"
     except (OSError, WebSocketException, ValueError, KeyError, TypeError, AttributeError):
         return "unknown"
@@ -83,8 +86,14 @@ def check(*command, timeout=10):
 def volumes():
     for label, path in [("home", home), ("workspaces", home / "workspaces"),
                         ("cache", Path("/var/cache/devstation")), ("tmp", Path("/tmp"))]:
-        if path.is_dir():
+        try:
             usage = shutil.disk_usage(path)
+        except OSError as error:
+            # Running the image without the optional cache volume is supported.
+            if label == "cache" and isinstance(error, FileNotFoundError):
+                continue
+            yield label, None
+        else:
             yield label, usage.used / max(1, usage.used + usage.free)
 
 
@@ -101,9 +110,10 @@ def kubectl_probe(*args):
         return "unavailable", ""
     if result.returncode == 0:
         return "ok", result.stdout
+    # kubectl can return valid resource names even when another API group fails.
     if result.stdout.split()[:1] == ["no"] or "forbidden" in result.stderr.lower():
-        return "denied", ""
-    return "unavailable", ""
+        return "denied", result.stdout
+    return "unavailable", result.stdout
 
 
 def optional_apis():
@@ -113,10 +123,8 @@ def optional_apis():
         ("Argo CD applications", "applications.argoproj.io", os.getenv("DEVSTATION_ARGOCD_NAMESPACE", "argocd")),
         ("Longhorn volumes", "volumes.longhorn.io", os.getenv("DEVSTATION_LONGHORN_NAMESPACE", "longhorn-system")),
     ]:
-        if discovery != "ok":
-            yield label, f"discovery {discovery}"
-        elif resource not in resources:
-            yield label, "API not detected"
+        if resource not in resources:
+            yield label, "API not detected" if discovery == "ok" else f"discovery {discovery}"
         else:
             access, _ = kubectl_probe("auth", "can-i", "list", resource, f"--namespace={namespace}")
             detail = {"ok": "list allowed", "denied": "list denied", "unavailable": "permission check unavailable"}
@@ -128,6 +136,10 @@ def doctor():
     print("Remote Control", status, "(requested)" if intent.exists() else "(optional)")
     good = not intent.exists() or status == "connected"
     for label, ratio in volumes():
+        if ratio is None:
+            print(f"{label:20} storage check failed")
+            good = False
+            continue
         print(f"{label:20} {ratio:.0%} used")
         good &= ratio < 0.9
     checks = {"Codex sandbox": sandbox(), "GitHub": check("gh", "auth", "status"),
@@ -147,9 +159,8 @@ def doctor():
 
 def recover():
     # Invoke the native start so a concurrent user stop cannot recreate the intent file.
-    native = "/opt/codex/packages/standalone/current/bin/codex"
     try:
-        result = subprocess.run([native, "remote-control", "start"], capture_output=True,
+        result = subprocess.run([native_codex, "remote-control", "start"], capture_output=True,
                                 text=True, timeout=45, errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         return "runtime"
@@ -196,25 +207,31 @@ def metrics_server(address=("0.0.0.0", 9090)):
         return None
 
 
-def metrics_payload(wanted, connected, timestamp, sandbox_ready, retries, recoveries):
+def metrics_payload(wanted, status, timestamp, sandbox_ready, retries, recoveries):
     # Only numerical values and fixed labels. Scrapes never invoke external commands.
     lines = []
     for name, value, description in (
         ("remote_requested", wanted, "Whether Codex Remote Control is requested."),
-        ("remote_connected", connected, "Whether Codex Remote Control is connected."),
+        ("remote_connected", None if status == "unknown" else status == "connected",
+         "Whether Codex Remote Control is connected, when known."),
+        ("remote_probe_error", status == "unknown", "Whether the Remote Control status check failed."),
         ("monitor_timestamp_seconds", timestamp, "Unix time of the last monitor update."),
         ("sandbox_ready", sandbox_ready, "Whether the last Codex sandbox check succeeded."),
         ("consecutive_retries", retries, "Recovery attempts since the last connection or stop."),
     ):
-        lines.extend([f"# HELP devstation_{name} {description}", f"# TYPE devstation_{name} gauge",
-                      f"devstation_{name} {int(value)}"])
+        lines.extend([f"# HELP devstation_{name} {description}", f"# TYPE devstation_{name} gauge"])
+        if value is not None:
+            lines.append(f"devstation_{name} {int(value)}")
+    readings = list(volumes())
+    lines.append("# HELP devstation_storage_probe_error Whether the filesystem usage check failed.")
+    lines.append("# TYPE devstation_storage_probe_error gauge")
+    for name, ratio in readings:
+        lines.append(f'devstation_storage_probe_error{{volume="{name}"}} {int(ratio is None)}')
     lines.append("# HELP devstation_storage_used_ratio Fraction of available filesystem capacity in use.")
     lines.append("# TYPE devstation_storage_used_ratio gauge")
-    try:
-        for name, ratio in volumes():
+    for name, ratio in readings:
+        if ratio is not None:
             lines.append(f'devstation_storage_used_ratio{{volume="{name}"}} {ratio:.5f}')
-    except OSError:
-        pass  # A temporarily inaccessible mount must not stop recovery.
     lines.append("# HELP devstation_recovery_total Remote Control recovery attempts by result.")
     lines.append("# TYPE devstation_recovery_total counter")
     for result, count in recoveries.items():
@@ -255,7 +272,7 @@ def monitor():
             if now >= next_probe:
                 sandbox_ready = sandbox()
                 next_probe = now + 600
-            server.payload = metrics_payload(wanted, status == "connected", time.time(),
+            server.payload = metrics_payload(wanted, status, time.time(),
                                              sandbox_ready, failures, recoveries)
         time.sleep(30)
 
@@ -398,13 +415,18 @@ def main(args):
     if args == ["tools", "install", "ffmpeg"]:
         return run(lib / "install-ffmpeg.sh", "--enable-user")
     if args == ["tools", "install", "docker"]:
+        if not check(lib / "cleanup-docker-images.sh", "--running"):
+            print("Docker requires daily image cleanup. Set AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true "
+                  "and a dedicated DOCKER_HOST in the deployment, then recreate the workstation.", file=sys.stderr)
+            return 2
         return run("env", "AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true", lib / "install-docker-cli.sh")
     if args == ["codex", "status"]:
         codex_status()
         return 0
     if len(args) == 2 and args[0] == "codex" and args[1] in ("start", "stop", "restart"):
         if args[1] == "restart" and remote_status() != "offline":
-            result = run("codex", "remote-control", "stop", timeout=60)
+            # Only an explicit stop should clear the user's recovery preference.
+            result = run(native_codex, "remote-control", "stop", timeout=60)
             if result:
                 return result
         action = "stop" if args[1] == "stop" else "start"

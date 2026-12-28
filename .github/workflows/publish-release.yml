@@ -47,12 +47,20 @@ jobs:
           fi
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.TAG }}
+          # A manual retry uses the current workflow's publishing logic, even for an older tag.
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Verify release commit is on main
+        id: revision
         run: |
+          commit=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          if [[ "$GITHUB_EVENT_NAME" == release && "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo 'The release tag moved after the workflow was triggered.' >&2
+            exit 1
+          fi
           git fetch origin main
-          git merge-base --is-ancestor HEAD FETCH_HEAD
+          git merge-base --is-ancestor "$commit" FETCH_HEAD
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -61,18 +69,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Promote the built commit to a full release
         id: publish
-        run: |
-          commit=$(git rev-parse HEAD)
-          docker buildx imagetools inspect --raw "${IMAGE}:nightly-${commit}" \
-            | jq -e '([.manifests[].platform | select(.os == "linux") | .architecture] | sort) == ["amd64", "arm64"]'
-          docker buildx imagetools create \
-            --metadata-file "$RUNNER_TEMP/index.json" \
-            --tag "${IMAGE}:${TAG}" \
-            --tag "${IMAGE}:latest" \
-            "${IMAGE}:nightly-${commit}"
-          docker buildx imagetools inspect --raw "${IMAGE}:${TAG}" \
-            | jq -e '([.manifests[].platform | select(.os == "linux") | .architecture] | sort) == ["amd64", "arm64"]'
-          jq -er '"digest=" + ."containerimage.descriptor".digest' "$RUNNER_TEMP/index.json" >> "$GITHUB_OUTPUT"
+        env:
+          SOURCE_SHA: ${{ steps.revision.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh
 
   sign:
     needs: release

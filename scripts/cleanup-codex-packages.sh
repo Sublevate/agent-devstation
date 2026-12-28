@@ -2,10 +2,12 @@
 set -euo pipefail
 
 keep_previous=${AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS-2}
-interval=${AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS-3600}
+interval=${AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS-}
+# shellcheck source=scripts/cleanup-schedule.sh
+source "$(dirname "$0")/cleanup-schedule.sh"
 
 [[ "$keep_previous" =~ ^(0|[1-9][0-9]*)$ ]] || { echo 'AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS must be a nonnegative integer' >&2; exit 2; }
-[[ "$interval" =~ ^(0|[1-9][0-9]*)$ ]] || { echo 'AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS must be a nonnegative integer' >&2; exit 2; }
+[[ -z "$interval" || "$interval" =~ ^(0|[1-9][0-9]*)$ ]] || { echo 'AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS must be a nonnegative integer' >&2; exit 2; }
 
 release_in_use() {
   local release=$1 process executable
@@ -62,12 +64,8 @@ cleanup() (
 )
 
 case "${1:---once}" in
+  --check) daily_delay "$(date +%s)" >/dev/null ;;
   --once) cleanup ;;
-  --watch)
-    if (( interval == 0 )); then exit 0; fi
-    while sleep "$interval"; do
-      cleanup || echo 'Codex package cleanup failed; will retry' >&2
-    done
-    ;;
-  *) echo 'Usage: cleanup-codex-packages.sh [--once|--watch]' >&2; exit 2 ;;
+  --watch) watch_cleanup cleanup "Codex package" "$interval" ;;
+  *) echo 'Usage: cleanup-codex-packages.sh [--check|--once|--watch]' >&2; exit 2 ;;
 esac

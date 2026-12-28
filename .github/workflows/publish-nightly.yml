@@ -111,6 +111,10 @@ jobs:
     needs: build
     runs-on: ubuntu-26.04
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -119,36 +123,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish and verify nightly multi-platform tags
         id: publish
-        run: |
-          docker buildx imagetools create \
-            --metadata-file "$RUNNER_TEMP/index.json" \
-            --tag "${IMAGE}:nightly-${SOURCE_SHA}" \
-            --annotation "index:io.github.sublevate.agent-devstation.publish-run-number=${SOURCE_RUN_NUMBER}" \
-            "${IMAGE}:${PLATFORM_TAG_PREFIX}-amd64" \
-            "${IMAGE}:${PLATFORM_TAG_PREFIX}-arm64"
-          docker buildx imagetools inspect --raw "${IMAGE}:nightly-${SOURCE_SHA}" \
-            | jq -e --arg run "$SOURCE_RUN_NUMBER" '([.manifests[].platform | select(.os == "linux") | .architecture] | sort) == ["amd64", "arm64"] and .annotations["io.github.sublevate.agent-devstation.publish-run-number"] == $run'
-          nightly_run=0
-          if docker buildx imagetools inspect --raw "${IMAGE}:nightly" > /tmp/nightly-manifest.json 2> /tmp/nightly-inspect.err; then
-            nightly_run=$(jq -r '.annotations["io.github.sublevate.agent-devstation.publish-run-number"] // "0"' /tmp/nightly-manifest.json)
-            [[ "$nightly_run" =~ ^[0-9]+$ ]] || { echo 'nightly has an invalid publish run number' >&2; exit 1; }
-          elif ! grep -qi 'not found' /tmp/nightly-inspect.err; then
-            cat /tmp/nightly-inspect.err >&2
-            exit 1
-          fi
-          if (( SOURCE_RUN_NUMBER >= nightly_run )); then
-            docker buildx imagetools create \
-              --tag "${IMAGE}:nightly" \
-              --annotation "index:io.github.sublevate.agent-devstation.publish-run-number=${SOURCE_RUN_NUMBER}" \
-              "${IMAGE}:nightly-${SOURCE_SHA}"
-            docker buildx imagetools inspect --raw "${IMAGE}:nightly" \
-              | jq -e --arg run "$SOURCE_RUN_NUMBER" '.annotations["io.github.sublevate.agent-devstation.publish-run-number"] == $run'
-          fi
-          jq -er '"digest=" + ."containerimage.descriptor".digest' "$RUNNER_TEMP/index.json" >> "$GITHUB_OUTPUT"
+        run: bash scripts/publish-nightly.sh
 
   sign:
     needs: manifest
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.manifest.outputs.digest != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -177,6 +156,7 @@ jobs:
 
   scan-image:
     needs: manifest
+    if: needs.manifest.outputs.digest != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

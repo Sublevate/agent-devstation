@@ -21,6 +21,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 {{- if .claim.existingClaim -}}
 {{- .claim.existingClaim -}}
 {{- else -}}
-{{- printf "%s-%s" (include "agent-devstation.fullname" .root | trunc 51 | trimSuffix "-") .name -}}
+{{- /* PVC names allow DNS subdomains. Keep the whole release name to avoid collisions. */ -}}
+{{- printf "%s-%s" .root.Release.Name .name -}}
 {{- end -}}
 {{- end -}}

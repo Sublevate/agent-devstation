@@ -22,7 +22,7 @@ To run one command directly, use `docker exec -u dev agent-devspace devstation s
 | `devstation codex stop` | Clears automatic recovery and stops Remote Control. |
 | `devstation codex restart` | Restarts Remote Control. The command leaves the editor and container running. |
 | `devstation claude status` | Prints the Claude Code version and runs its native authentication check. |
-| `devstation cleanup` | Runs the same Codex package retention and dedicated cache maintenance used by the background tasks. |
+| `devstation cleanup` | Runs Codex package retention and dedicated cache maintenance. [Docker image cleanup](guide.md#daily-docker-image-cleanup) runs separately on its own schedule. |
 
 A failed required diagnostic returns nonzero. A headless workstation can still be healthy when GitHub is signed out or the host lacks sandbox support. See [agent authentication and phone pairing](guide.md#authentication).
 
@@ -35,6 +35,8 @@ The background monitor tracks Codex Remote Control and recovery even when metric
 For local host access with the supplied Compose file, uncomment `ports:` and the `127.0.0.1:9090:9090` mapping and run `docker compose up -d`. For Kubernetes see [monitoring with Helm](kubernetes.md#monitoring).
 
 The endpoint reports the monitor timestamp, requested and connected states, retry counts, recovery outcomes, filesystem usage by volume and a sandbox check every ten minutes. It uses fixed labels and numeric values. Scraping the endpoint does not run commands or expose session details, project names or credentials.
+
+If the monitor cannot determine Remote Control status, it sets `devstation_remote_probe_error` to `1` and omits `devstation_remote_connected` until the next successful check. If a filesystem check fails, `devstation_storage_probe_error` becomes `1` for that volume and its usage sample is omitted. Other volumes still report usage. See [alert behavior](kubernetes.md#alert-behavior) for the corresponding Prometheus alerts.
 
 ## SDKs and tools
 
@@ -55,7 +57,9 @@ An install or removal saves a per-SDK override under `~/.local/state/devstation/
 
 Shared Chromium requires Node.js. If you previously removed Node with the CLI, enabling shared Chromium temporarily uses the Node version configured in Compose or Helm. Disabling Chromium restores your saved removal. Run `devstation sdk reset node` to clear it permanently.
 
-The image includes full FFmpeg and the [Kubernetes tools](kubernetes.md). The two `tools install` commands enable the Docker clients or restore the bundled FFmpeg binaries for the running container. Startup reapplies the deployment's tool settings. Configure the editor and shared Chromium at deployment time. No command starts a Docker daemon.
+`devstation tools install docker` repairs the client tools on a Docker-enabled workstation. If Docker is disabled, first configure a dedicated Docker endpoint and enable the client in [Compose](guide.md#docker-client-tools) or [Helm](kubernetes.md#local-docker-image-cleanup). Redeploy to start the required daily image cleanup. No command starts a Docker daemon.
+
+The image includes full FFmpeg and the [Kubernetes tools](kubernetes.md). Run `devstation tools install ffmpeg` to restore the bundled FFmpeg binaries for the running container. Startup reapplies the deployment's tool settings. Configure the editor and shared Chromium at deployment time.
 
 ## Updates
 
@@ -93,6 +97,8 @@ To switch your current shell, use `cd "$(devstation repos path api)"`. For scrip
 
 ## Worktrees, checkpoints and delivery
 
+Use the project name shown by `devstation projects` for `checkpoint`, `resume`, `verify` and `retry`. Include parent folders for nested checkouts and quote names with spaces, for example `devstation resume "Second project"`.
+
 ```sh
 devstation worktree ~/workspaces/my-project fix/rollout
 devstation checkpoint my-project "CI passed, waiting for merge"
@@ -103,6 +109,8 @@ devstation verify my-project owner/repo 42 app-name namespace deployment https:/
 devstation retry my-project
 ```
 
-`worktree` fetches the default branch from origin and creates a new branch under `~/workspaces/.worktrees/`. Checkpoints store a short summary and any verification parameters in `~/.local/state/devstation`. Leave secrets out of summaries and URLs. `resume` reads these records across sessions. Agent conversations remain with their respective agents.
+`worktree` fetches the default branch from origin and creates a new branch. The checkout mirrors the project's path under `~/workspaces/.worktrees/`. For example, the branch `fix/rollout` for `team/my-project` goes in `~/workspaces/.worktrees/team/my-project/fix/rollout`.
+
+Checkpoints store a short summary and any verification parameters in `~/.local/state/devstation`. Leave secrets out of summaries and URLs. `resume` reads these records across sessions. Agent conversations remain with their respective agents.
 
 `validate` runs Helm lint, template rendering and a strict kubectl client dry run. Kubernetes discovery may require a working kubeconfig. `verify` requires GitHub CLI access and a configured Kubernetes identity. It checks PR checks and the merge commit, waits for a single-source Argo CD application in namespace `argocd` to sync that commit or a descendant, checks rollout, then requires an HTTPS 2xx response. If the PR is awaiting merge, merge it separately and run `retry` to repeat the checks. Neither command merges or applies manifests.

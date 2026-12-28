@@ -21,7 +21,7 @@ git config --global "url.file://$work/.insteadOf" https://github.com/example/
 test "$(devstation repos clone example/sample)" = "$root/sample"
 test "$(devstation projects clone "$work/sample.git" 'Second project')" = "$root/Second project"
 test "$(git -C "$root/sample" rev-parse HEAD)" = "$(git -C "$root/Second project" rev-parse HEAD)"
-git init -q "$root/team/sample"
+git clone -q "$work/sample.git" "$root/team/sample"
 git init -q "$root/node_modules/ignored"
 git -C "$root/sample" worktree add -q -b feature "$root/.worktrees/sample/feature"
 ln -s "$work/source" "$root/linked"
@@ -36,6 +36,10 @@ for name in sample 'Second project' team/sample .worktrees/sample/feature; do
   devstation repos --paths | grep -Fx "$root/$name"
   test "$(devstation repos path "$name")" = "$root/$name"
   test "$(devstation repos open "$name" pwd)" = "$root/$name"
+  devstation checkpoint "$name" "Working on $name"
+done
+for name in sample 'Second project' team/sample .worktrees/sample/feature; do
+  devstation resume "$name" | jq -e --arg name "$name" '.project == $name and .summary == ("Working on " + $name)' >/dev/null
 done
 test "$(devstation projects open 'Second project' bash -c 'echo "$PWD"')" = "$root/Second project"
 test "$(devstation repos open sample bash -c 'echo "$1"' test --help)" = --help
@@ -59,3 +63,12 @@ reject open ../source pwd
 test ! -e "$root/failed"
 test ! -e "$root/empty/.git"
 test -f "$root/notes/keep"
+
+# Two projects can share both the checkout basename and the new branch name.
+git clone -q "$work/sample.git" "$root/another team/sample"
+for name in sample team/sample 'another team/sample'; do
+  devstation worktree "$root/$name" fix/rollout
+  target=".worktrees/$name/fix/rollout"
+  test "$(devstation projects path "$target")" = "$root/$target"
+  test "$(git -C "$root/$target" branch --show-current)" = fix/rollout
+done

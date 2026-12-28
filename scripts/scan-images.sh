@@ -11,16 +11,20 @@ case "$mode" in
     candidate=${3:?local image}
     digest=${BASE_DIGEST:-}
     if [[ -z "$digest" ]]; then
-      [[ ${BASE_SHA-} =~ ^[0-9a-f]{40}$ ]] || exit 2
-      digest=$(docker buildx imagetools inspect "$image:nightly-$BASE_SHA" | awk '/^Digest:/ {print $2; found=1} END {exit !found}') || {
-        echo "::warning::No readable base image for $BASE_SHA. Reporting the candidate alone."
+      if [[ ! ${BASE_SHA-} =~ ^[0-9a-f]{40}$ ]] ||
+         ! digest=$(docker buildx imagetools inspect "$image:nightly-$BASE_SHA" | awk '/^Digest:/ {print $2; found=1} END {exit !found}'); then
+        echo "::warning::No readable base image. Reporting the candidate alone." >&2
         digest=''
-      }
+      fi
     fi ;;
   published) digest=${3:?published digest} ;;
   *) exit 2 ;;
 esac
-[[ -z "$digest" || "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 2
+if [[ -n "$digest" && ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  [[ "$mode" == compare ]] || { echo 'Invalid published digest' >&2; exit 2; }
+  echo "::warning::Invalid baseline digest. Reporting the candidate alone." >&2
+  digest=''
+fi
 
 case $(uname -m) in
   x86_64) platform=64bit; sha=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;
@@ -43,9 +47,14 @@ scan() {
     --severity HIGH,CRITICAL --format json --output "$3.json" "$2"
 }
 if [[ "$mode" == published ]]; then
-  scan remote "$image@$digest" after
+  scan remote "$image@$digest" after || { echo "Failed to scan published linux/$arch image" >&2; exit 1; }
 else
-  scan docker "$candidate" after
-  if [[ -n "$digest" ]]; then scan remote "$image@$digest" before; fi
+  scan docker "$candidate" after || { echo "Failed to scan candidate linux/$arch image" >&2; exit 1; }
+  if [[ -n "$digest" ]] && ! scan remote "$image@$digest" before; then
+    echo "::warning::Baseline scan failed for linux/$arch. Reporting the candidate alone." >&2
+    # A failed scanner can leave a partial or even valid-looking report.
+    rm -f before.json
+    digest=''
+  fi
 fi
 bash "$summarize" "$mode" "$arch" "$digest" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

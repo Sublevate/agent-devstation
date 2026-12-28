@@ -2,6 +2,8 @@
 
 Start with the [README](../README.md) and copy the complete [compose.yaml](../compose.yaml). The image is prebuilt; no repository clone or local build is needed.
 
+Before starting or upgrading, set `AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE` in your shell or in the `.env` file beside Compose. Use an IANA time zone such as `America/New_York`. The workstation refuses to start if the setting is missing, empty or invalid, even when automatic cleanup is disabled.
+
 ## Image tags and releases
 
 | Tag | Use |
@@ -27,7 +29,7 @@ SDKs and their package managers are selected at runtime. Check them with `devsta
 
 Nightly publishing pulls the current Ubuntu 26.04 base and repeats package installation without using cached layers, applying available Ubuntu package upgrades. Pull-request builds can reuse cache. Nightly runs on a `main` push, a manual run, or a full workflow rerun; there is no scheduled updater. Releases continue promoting the tested nightly image.
 
-To refresh packages without a code change, open **Actions → Publish nightly image → Run workflow** and select `main`. To retry release publishing, open **Publish release image → Run workflow**, select `main`, and enter an existing published full release tag such as `v0.1.0`. The release tag must point to a commit on `main` with a successful nightly image for both architectures; drafts and prereleases are rejected. Release publishing promotes that image to the version tag and `latest` without rebuilding it.
+To refresh packages without a code change, open **Actions → Publish nightly image → Run workflow** and select `main`. To retry release publishing, open **Publish release image → Run workflow**, select `main`, and enter an existing published full release tag such as `v0.1.0`. The release tag must point to a commit on `main` with a successful nightly image for both architectures. Drafts and prereleases are rejected. Only the [latest full release on GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) updates `latest`. If a new nightly build has changed the digest for an already published version, publish a new version to ship that build.
 
 The same manual runs are available through GitHub CLI:
 
@@ -46,7 +48,9 @@ The image uses Tini to forward stop signals to the process group and reap child 
 
 ### Docker client tools
 
-Set `AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true` in Compose to install `docker`, `docker compose`, and `docker buildx` at startup. This option defaults to false; add it to existing deployments that previously used the bundled client. The pinned AMD64 or ARM64 downloads are checked against SHA-256 hashes and installed outside the persisted home volume. A normal restart reuses them; a container recreation downloads them again. No Docker daemon runs inside Agent Devstation, and the default Compose file does not configure one.
+The Docker client is disabled by default. Workstations without Docker need no daemon or endpoint. Setting `AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true` installs `docker`, `docker compose` and `docker buildx` at startup and requires [daily image cleanup](#daily-docker-image-cleanup). **Use a daemon dedicated to your projects.** The workstation refuses to start with Docker enabled unless you supply an explicit `DOCKER_HOST`.
+
+The pinned AMD64 or ARM64 downloads are checked against SHA-256 hashes and installed outside the persisted home volume. A normal restart reuses them. A container recreation downloads them again. No Docker daemon runs inside Agent Devstation.
 
 To use a separately managed DinD sidecar with TLS, add these settings to Agent Devstation's existing service configuration, replacing the service and volume names to match your deployment:
 
@@ -74,6 +78,24 @@ docker compose version
 docker buildx version
 docker info
 ```
+
+#### Daily Docker image cleanup
+
+Cleanup runs automatically whenever the Docker client is enabled. It affects every project on the selected daemon and leaves published images in GHCR untouched. When upgrading a Docker-enabled workstation, remove any old `AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_ENABLED=false` setting. It conflicts with mandatory cleanup and blocks startup.
+
+With the supplied [Compose file](../compose.yaml), you can set the endpoint in `.env` instead of writing `DOCKER_HOST` directly in the service's `environment`. The example assumes you configured the TLS settings and certificate mount above.
+
+```dotenv
+AGENT_DEVSTATION_DOCKER_CLI_ENABLED=true
+AGENT_DEVSTATION_DOCKER_HOST=tcp://agent-devstation-docker:2376
+AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_DAYS=7
+```
+
+The supplied Compose file maps `AGENT_DEVSTATION_DOCKER_HOST` to the workstation's `DOCKER_HOST`. It ignores the host shell's `DOCKER_HOST`. Switching your interactive Docker context leaves the cleanup endpoint unchanged. Retention defaults to seven days and accepts whole numbers from 1 to 9999.
+
+At **03:00** in `AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE`, the worker runs [Docker image prune](https://docs.docker.com/reference/cli/docker/image/prune/) with `--all` and an age filter. It covers tagged and untagged images, whether pulled or built locally. Docker measures age from image creation, so a recently pulled older image can qualify immediately. Images referenced by running or stopped containers stay. The job leaves containers, volumes, networks and the separate BuildKit cache alone.
+
+The worker waits for the next scheduled time after startup or a failed attempt. It also runs when you supply a custom container command, for as long as that command runs. It runs independently of the Codex interval and cache mount. Running `devstation cleanup` does not prune Docker images.
 
 ### FFmpeg
 
@@ -165,11 +187,11 @@ sudo rm /etc/apparmor.d/bwrap-userns-restrict
 
 ## SDK selection
 
-Compose defaults to Python `3.14` and Node.js `24`; .NET, Java, Go, and Rust are off. Set the `AGENT_DEVSTATION_SDK_*` variables in an optional ignored `.env` beside Compose. An empty value turns that SDK off. An unset variable when running the image directly selects none.
+Compose and [Helm](kubernetes.md#your-helm-values) default to Python `3.15` and Node.js `24`. The other SDKs are off. Set the `AGENT_DEVSTATION_SDK_*` variables in an optional ignored `.env` beside Compose. An empty value turns that SDK off. An unset variable when running the image directly selects none.
 
 Use numbers only: `24` follows the latest Node 24 release, `3.13` follows Python 3.13 patches, and `24.0.1` pins that exact Node release. `.x` is not accepted. Java also supports four-part versions; Rust `1` follows its stable channel. An unavailable version fails startup.
 
-Node installs include `node`, `npm`, `npx` and `pnpm`. Installation and `devstation update` select the newest non-deprecated stable npm and pnpm releases whose declared Node version ranges include the selected runtime, up to each registry `latest` tag. An older Node patch may need an earlier npm major. The installer checks all three package commands before accepting the installation. Normal restarts reuse a complete installation.
+Node installs include `node`, `npm`, `npx` and `pnpm`. Installation and `devstation update` select the newest non-deprecated stable npm and pnpm releases whose declared Node version ranges include the selected runtime, up to each registry `latest` tag. An older Node patch may need an earlier npm major. The installer checks all three package commands under the selected Node runtime before accepting the installation. Normal restarts reuse a complete installation. A repair of the same Node version preserves unrelated global packages and their launchers. If a repair fails, the installer restores the previous SDK directory, even if it was incomplete.
 
 The [devstation CLI](cli.md) can override individual SDK selectors until you reset them. [Node 25 and later no longer bundle Corepack](https://nodejs.org/en/blog/release/v25.0.0). Install it separately if your project needs it.
 
@@ -181,7 +203,11 @@ The [CLI](cli.md) and Docker health check report local readiness after startup c
 
 The monitor reads Codex Remote Control state every 30 seconds. Two consecutive offline, disabled or errored results trigger recovery for opted-in sessions. Retries back off from one to thirty minutes. Authentication and quota failures wait thirty minutes. Unknown protocol responses suppress restarts. On startup, resuming Remote Control has a 60-second timeout.
 
-At startup and hourly, a cleanup job checks the installer lock and preserves the current Codex daemon, rollback history, active executables and the two newest other releases. Set `AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS` to change retention or `AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS=0` to disable automatic package cleanup. The home volume stores sign-ins, SDK overrides and checkpoints.
+The workstation cleans up old Codex daemon packages daily at **03:00** in the required `AGENT_DEVSTATION_CODEX_CLEANUP_TIMEZONE`. The workstation must be running at the scheduled time. Restarts do not trigger extra daily runs. When clocks change, a repeated 03:00 runs only once and a skipped 03:00 moves forward by the size of the clock change.
+
+Leave `AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS` unset for daily scheduling. A positive interval overrides the schedule and runs cleanup at startup and then at that interval in seconds. Zero disables automatic package cleanup. Use `devstation cleanup` for a manual run.
+
+The job checks the installer lock and preserves the current release, rollback history, active executables and the two newest other releases. Set `AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS` to change retention. The home volume stores sign-ins, SDK overrides and checkpoints.
 
 A separate mount at `/var/cache/devstation` enables daily npm verification, pnpm and uv pruning, and removal of old pip HTTP downloads and npm logs. `DEVSTATION_CACHE_DAYS` defaults to 14 for the age-based cleanup. The cache job skips systems without this dedicated mount.
 

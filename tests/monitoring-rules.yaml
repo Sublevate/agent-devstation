@@ -1,0 +1,97 @@
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: Warning persists across 90% fluctuations and critical escalation
+    interval: 1m
+    input_series:
+      - series: 'devstation_storage_used_ratio{namespace="dev-test",devstation_release="preview",volume="home"}'
+        values: '0.89x3 0.91x3 0.89x3 0.91x5 0.70'
+    alert_rule_test:
+      - alertname: DevStationStorageWarning
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: DevStationStorageWarning
+        eval_time: 5m
+        exp_alerts: &storageWarning
+          - exp_labels: {namespace: dev-test, devstation_release: preview, volume: home, severity: warning}
+            exp_annotations: {summary: 'preview home storage is at least 75% full'}
+      - alertname: DevStationStorageWarning
+        eval_time: 9m
+        exp_alerts: *storageWarning
+      - alertname: DevStationStorageWarning
+        eval_time: 13m
+        exp_alerts: *storageWarning
+      - alertname: DevStationStorageCritical
+        eval_time: 16m
+        exp_alerts: []
+      - alertname: DevStationStorageCritical
+        eval_time: 17m
+        exp_alerts:
+          - exp_labels: {namespace: dev-test, devstation_release: preview, volume: home, severity: critical}
+            exp_annotations: {summary: 'preview home storage is at least 90% full'}
+      - alertname: DevStationStorageWarning
+        eval_time: 17m
+        exp_alerts: *storageWarning
+      - alertname: DevStationStorageWarning
+        eval_time: 18m
+        exp_alerts: []
+      - alertname: DevStationStorageCritical
+        eval_time: 18m
+        exp_alerts: []
+
+  - name: Stale heartbeat becomes absent without resetting the outage timer
+    interval: 1m
+    input_series:
+      - series: 'devstation_monitor_timestamp_seconds{namespace="dev-test",devstation_release="preview",pod="preview-1",instance="host:9090"}'
+        values: '0x5 stale _ _ _ _ 660'
+      - series: 'devstation_monitor_timestamp_seconds{namespace="dev-test",devstation_release="another"}'
+        values: '0+60x11'
+    alert_rule_test:
+      - alertname: DevStationMonitorMissing
+        eval_time: 8m
+        exp_alerts: []
+      - alertname: DevStationMonitorMissing
+        eval_time: 9m
+        exp_alerts:
+          - exp_labels: {namespace: dev-test, devstation_release: preview, severity: warning}
+            exp_annotations: {summary: 'preview monitor heartbeat is missing or stale'}
+      - alertname: DevStationMonitorMissing
+        eval_time: 11m
+        exp_alerts: []
+
+  - name: Report probe failures separately from confirmed disconnections
+    interval: 1m
+    input_series:
+      - series: 'devstation_remote_requested{namespace="dev-test",devstation_release="preview"}'
+        values: '1x11 0x6'
+      - series: 'devstation_remote_probe_error{namespace="dev-test",devstation_release="preview"}'
+        values: '1x5 0x5 1x6'
+      - series: 'devstation_remote_connected{namespace="dev-test",devstation_release="preview"}'
+        values: '0x18'
+      - series: 'devstation_storage_probe_error{namespace="dev-test",devstation_release="preview",volume="workspaces"}'
+        values: '1x5 0x12'
+    alert_rule_test:
+      - alertname: DevStationStorageProbeFailed
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {namespace: dev-test, devstation_release: preview, volume: workspaces, severity: warning}
+            exp_annotations: {summary: 'preview cannot measure workspaces storage'}
+      - alertname: DevStationRemoteProbeFailed
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {namespace: dev-test, devstation_release: preview, severity: warning}
+            exp_annotations: {summary: 'preview cannot determine Remote Control status'}
+      - alertname: DevStationDisconnected
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: DevStationDisconnected
+        eval_time: 11m
+        exp_alerts:
+          - exp_labels: {namespace: dev-test, devstation_release: preview, severity: warning}
+            exp_annotations: {summary: 'preview Remote Control is requested but disconnected'}
+      - alertname: DevStationRemoteProbeFailed
+        eval_time: 17m
+        exp_alerts: []
+      - alertname: DevStationDisconnected
+        eval_time: 17m
+        exp_alerts: []
