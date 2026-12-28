@@ -58,6 +58,16 @@ case "${RESOLVER_FAULT-}" in
       ' "$output" > "$output.tmp"
       mv "$output.tmp" "$output"
     fi ;;
+  editor-prerelease|editor-no-arm64|editor-bad-digest|editor-duplicate)
+    if [[ "$url" == https://api.github.com/repos/coder/code-server/releases/latest ]]; then
+      jq --arg fault "$RESOLVER_FAULT" '
+        if $fault == "editor-prerelease" then .prerelease = true
+        elif $fault == "editor-no-arm64" then .assets |= map(select(.name | endswith("-linux-arm64.tar.gz") | not))
+        elif $fault == "editor-duplicate" then .assets += .assets
+        else .assets[].digest = "sha256:bad" end
+      ' "$output" > "$output.tmp"
+      mv "$output.tmp" "$output"
+    fi ;;
   bad-sha)
     [[ "$url" != https://dl.k8s.io/*/kubectl.sha256 ]] || echo invalid > "$output" ;;
 esac
@@ -68,6 +78,16 @@ export PATH="$review_dir/bin:$PATH"
 bash scripts/resolve-image-versions.sh > "$review_dir/versions"
 for package in codex claude gh uv; do
   grep -Eq "^$package=[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$" "$review_dir/versions"
+done
+sed -n 's/^editor_b64=//p' "$review_dir/versions" | base64 --decode > "$review_dir/editor"
+jq -e '(.version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and
+       ([.sha256.amd64, .sha256.arm64] | all(test("^[0-9a-f]{64}$")))' "$review_dir/editor" >/dev/null
+for fault in editor-prerelease editor-no-arm64 editor-bad-digest editor-duplicate; do
+  if RESOLVER_FAULT=$fault bash scripts/resolve-editor.sh > "$review_dir/output" 2> "$review_dir/error"; then
+    echo "Editor resolver accepted $fault" >&2
+    exit 1
+  fi
+  test ! -s "$review_dir/output"
 done
 sed -n 's/^kube_tools_b64=//p' "$review_dir/versions" | base64 --decode > "$review_dir/tools"
 test "$(wc -l < "$review_dir/tools")" -eq 16

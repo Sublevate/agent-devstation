@@ -1,0 +1,72 @@
+{{- if .Values.clusterAccess.enabled }}
+{{- $name := include "agent-devstation.fullname" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-kubeconfig
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "agent-devstation.labels" . | nindent 4 }}
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: local
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /run/agent-devstation/agent/ca.crt
+    users:
+      - name: workstation
+        user:
+          tokenFile: /run/agent-devstation/agent/token
+    contexts:
+      - name: workstation
+        context:
+          cluster: local
+          user: workstation
+          namespace: {{ .Release.Namespace | quote }}
+    current-context: workstation
+{{- if not .Values.serviceAccountName }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-reader
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "agent-devstation.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-reader
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "agent-devstation.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-reader
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "agent-devstation.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-reader
+    namespace: {{ .Release.Namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-reader
+{{- end }}
+{{- end }}

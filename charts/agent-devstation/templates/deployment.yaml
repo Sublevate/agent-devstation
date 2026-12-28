@@ -1,3 +1,20 @@
+{{- if not (kindIs "bool" .Values.clusterAccess.enabled) }}
+{{- fail "clusterAccess.enabled must be a boolean" }}
+{{- end }}
+{{- $monitoring := .Values.monitoring }}
+{{- range $setting := list $monitoring $monitoring.podMonitor $monitoring.prometheusRule $monitoring.grafanaDashboard }}
+{{- if not (kindIs "bool" $setting.enabled) }}
+{{- fail "Monitoring enabled flags must be booleans" }}
+{{- end }}
+{{- if and $setting.enabled (not $monitoring.enabled) }}
+{{- fail "Enable monitoring.enabled before selecting monitoring integrations" }}
+{{- end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if or (and $.Values.clusterAccess.enabled (eq .name "KUBECONFIG")) (and $monitoring.enabled (eq .name "DEVSTATION_METRICS")) }}
+{{- fail (printf "Remove %s from extraEnv when the chart configures it" .name) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,8 +38,10 @@ spec:
       {{- end }}
     spec:
       automountServiceAccountToken: false
-      {{- with .Values.serviceAccountName }}
-      serviceAccountName: {{ . | quote }}
+      {{- if .Values.serviceAccountName }}
+      serviceAccountName: {{ .Values.serviceAccountName | quote }}
+      {{- else if .Values.clusterAccess.enabled }}
+      serviceAccountName: {{ include "agent-devstation.fullname" . }}-reader
       {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -53,9 +72,17 @@ spec:
               {{- toYaml . | nindent 14 }}
             {{- end }}
           env:
+            {{- if .Values.clusterAccess.enabled }}
+            - name: KUBECONFIG
+              value: /run/agent-devstation/agent/kubeconfig
+            {{- end }}
+            {{- if $monitoring.enabled }}
+            - name: DEVSTATION_METRICS
+              value: "true"
+            {{- end }}
             - name: DEVSTATION_CACHE_DAYS
               value: {{ .Values.storage.cacheDays | quote }}
-            {{- range $var, $dir := dict "UV_CACHE_DIR" "uv" "PIP_CACHE_DIR" "pip" "npm_config_cache" "npm" "npm_config_store_dir" "pnpm-store" "XDG_CACHE_HOME" "xdg" }}
+            {{- range $var, $dir := dict "UV_CACHE_DIR" "uv" "PIP_CACHE_DIR" "pip" "npm_config_cache" "npm" "pnpm_config_store_dir" "pnpm-store" "XDG_CACHE_HOME" "xdg" }}
             - name: {{ $var }}
               value: /var/cache/devstation/{{ $dir }}
             {{- end }}
@@ -91,10 +118,16 @@ spec:
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- if .Values.editor.enabled }}
+          {{- if or .Values.editor.enabled $monitoring.enabled }}
           ports:
+            {{- if $monitoring.enabled }}
+            - name: metrics
+              containerPort: 9090
+            {{- end }}
+            {{- if .Values.editor.enabled }}
             - name: http
               containerPort: 8080
+            {{- end }}
           {{- end }}
           startupProbe:
             exec:
@@ -116,6 +149,11 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.clusterAccess.enabled }}
+            - name: agent-access
+              mountPath: /run/agent-devstation/agent
+              readOnly: true
+            {{- end }}
             - name: cache
               mountPath: /var/cache/devstation
             - name: tmp
@@ -130,6 +168,25 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
+        {{- if .Values.clusterAccess.enabled }}
+        - name: agent-access
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - configMap:
+                  name: {{ include "agent-devstation.fullname" . }}-kubeconfig
+                  items:
+                    - key: kubeconfig
+                      path: kubeconfig
+        {{- end }}
         - name: cache
           emptyDir:
             sizeLimit: {{ .Values.storage.cacheSize | quote }}

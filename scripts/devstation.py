@@ -7,7 +7,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -90,6 +92,37 @@ def sandbox():
     return check("codex", "sandbox", "-c", 'sandbox_mode="read-only"', "/bin/true")
 
 
+def kubectl_probe(*args):
+    # Discovery and authorization only. Do not fetch objects or echo kubectl errors.
+    try:
+        result = subprocess.run(["kubectl", "--request-timeout=5s", *args], timeout=7,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable", ""
+    if result.returncode == 0:
+        return "ok", result.stdout
+    if result.stdout.split()[:1] == ["no"] or "forbidden" in result.stderr.lower():
+        return "denied", ""
+    return "unavailable", ""
+
+
+def optional_apis():
+    discovery, names = kubectl_probe("api-resources", "--namespaced=true", "-o", "name")
+    resources = set(names.splitlines())
+    for label, resource, namespace in [
+        ("Argo CD applications", "applications.argoproj.io", os.getenv("DEVSTATION_ARGOCD_NAMESPACE", "argocd")),
+        ("Longhorn volumes", "volumes.longhorn.io", os.getenv("DEVSTATION_LONGHORN_NAMESPACE", "longhorn-system")),
+    ]:
+        if discovery != "ok":
+            yield label, f"discovery {discovery}"
+        elif resource not in resources:
+            yield label, "API not detected"
+        else:
+            access, _ = kubectl_probe("auth", "can-i", "list", resource, f"--namespace={namespace}")
+            detail = {"ok": "list allowed", "denied": "list denied", "unavailable": "permission check unavailable"}
+            yield label, f"API detected, {detail[access]} in {namespace}"
+
+
 def doctor():
     status = remote_status()
     print("Remote Control", status, "(requested)" if intent.exists() else "(optional)")
@@ -105,6 +138,9 @@ def doctor():
         print(f"{name:20}", shutil.which(name) or "missing")
     for label, passed in checks.items():
         print(f"{label:20}", "OK" if passed else "FAILED")
+    if checks.get("Kubernetes"):
+        for label, detail in optional_apis():
+            print(f"{label:20}", detail, "(optional)")
     print("Checkpoints", home / ".local/state/devstation")
     return int(not (good and all(checks.values())))
 
@@ -129,7 +165,68 @@ def recover():
     return "runtime"
 
 
+class MetricsHandler(BaseHTTPRequestHandler):
+    timeout = 3
+
+    def log_message(self, *args):
+        pass  # Never log request paths or headers.
+
+    def do_GET(self):
+        if self.path != "/metrics":
+            self.send_error(404)
+            return
+        body = self.server.payload
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def metrics_server(address=("0.0.0.0", 9090)):
+    if os.getenv("DEVSTATION_METRICS") != "true":
+        return None
+    try:
+        server = HTTPServer(address, MetricsHandler)
+        server.payload = b""
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+    except OSError:
+        print("Metrics listener unavailable, continuing Remote Control monitoring", file=sys.stderr, flush=True)
+        return None
+
+
+def metrics_payload(wanted, connected, timestamp, sandbox_ready, retries, recoveries):
+    # Only numerical values and fixed labels. Scrapes never invoke external commands.
+    lines = []
+    for name, value, description in (
+        ("remote_requested", wanted, "Whether Codex Remote Control is requested."),
+        ("remote_connected", connected, "Whether Codex Remote Control is connected."),
+        ("monitor_timestamp_seconds", timestamp, "Unix time of the last monitor update."),
+        ("sandbox_ready", sandbox_ready, "Whether the last Codex sandbox check succeeded."),
+        ("consecutive_retries", retries, "Recovery attempts since the last connection or stop."),
+    ):
+        lines.extend([f"# HELP devstation_{name} {description}", f"# TYPE devstation_{name} gauge",
+                      f"devstation_{name} {int(value)}"])
+    lines.append("# HELP devstation_storage_used_ratio Fraction of available filesystem capacity in use.")
+    lines.append("# TYPE devstation_storage_used_ratio gauge")
+    try:
+        for name, ratio in volumes():
+            lines.append(f'devstation_storage_used_ratio{{volume="{name}"}} {ratio:.5f}')
+    except OSError:
+        pass  # A temporarily inaccessible mount must not stop recovery.
+    lines.append("# HELP devstation_recovery_total Remote Control recovery attempts by result.")
+    lines.append("# TYPE devstation_recovery_total counter")
+    for result, count in recoveries.items():
+        lines.append(f'devstation_recovery_total{{result="{result}"}} {count}')
+    return ("\n".join(lines) + "\n").encode()
+
+
 def monitor():
+    server = metrics_server()
+    recoveries = dict.fromkeys(("started", "authentication", "quota", "storage", "sandbox", "runtime"), 0)
+    next_probe = 0
+    sandbox_ready = False
     failures = 0
     previous = None
     misses = 0
@@ -147,12 +244,19 @@ def monitor():
             failures = next_retry = 0
         elif misses >= 2 and now >= next_retry and intent.exists():
             result = recover()
+            recoveries[result] += 1
             failures += 1
             delay = min(1800, 30 * 2 ** min(failures, 6))
             if result in ("authentication", "quota"):
                 delay = 1800
             next_retry = time.monotonic() + delay
             print(f"Remote recovery {result}, next retry in {delay}s if needed", flush=True)
+        if server:
+            if now >= next_probe:
+                sandbox_ready = sandbox()
+                next_probe = now + 600
+            server.payload = metrics_payload(wanted, status == "connected", time.time(),
+                                             sandbox_ready, failures, recoveries)
         time.sleep(30)
 
 

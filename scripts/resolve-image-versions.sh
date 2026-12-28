@@ -91,6 +91,9 @@ claude=$(resolve_apt_version claude-code https://downloads.claude.ai/claude-code
 
 # Keep the full set of verified download coordinates in a single Actions output.
 bash "$(dirname "$0")/resolve-tools.sh" > "$tmp/tools"
+bash "$(dirname "$0")/resolve-editor.sh" > "$tmp/editor"
 printf 'codex=%s\nclaude=%s\ngh=%s\nuv=%s\n' "$codex" "$claude" "$gh" "$uv"
 printf 'kube_tools_b64=%s\n' "$(base64 -w 0 < "$tmp/tools")"
+printf 'editor_b64=%s\n' "$(base64 -w 0 < "$tmp/editor")"
+echo "Selected optional code-server $(jq -r .version "$tmp/editor")" >&2
 printf 'Resolved stable built-ins: Codex %s, Claude Code %s, GitHub CLI %s, uv %s\n' "$codex" "$claude" "$gh" "$uv" >&2

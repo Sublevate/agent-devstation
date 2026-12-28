@@ -15,13 +15,15 @@ Set `AGENT_DEVSTATION_TAG=nightly` in an optional `.env` to use a new merged cha
 
 Each full CI or nightly workflow selects the latest stable versions of Codex, Claude Code, GitHub CLI, `uv`, kubectl, Helm, Argo CD, talosctl, yq, kubectx, kubens and Kustomize once for both AMD64 and ARM64. Claude Code and GitHub CLI use the newest version available for both architectures in their signed stable APT repositories. The Kubernetes tools use upstream stable releases and SHA-256 checksums. If either architecture lacks a required download or checksum, resolution fails before either image builds.
 
-Open the workflow run's **Artifacts** section and download `build-versions-linux-amd64` or `build-versions-linux-arm64`. Each JSON report records the source revision, platform, versions of the twelve tools and FFmpeg, plus download URLs and SHA-256 checksums for the eight Kubernetes tools. The report stays in the image when it is promoted to a release. To inspect it in the container, run
+The workflow also selects the [latest stable code-server release](https://github.com/coder/code-server/releases/latest) and requires an upstream SHA-256 digest for each Linux architecture. The editor remains optional. Its version stays fixed for the life of that image.
+
+Open the workflow run's **Artifacts** section and download `build-versions-linux-amd64` or `build-versions-linux-arm64`. Each JSON report records the source revision, platform, versions of the twelve tools and FFmpeg, plus download URLs and SHA-256 checksums for the eight Kubernetes tools. The `optional` section records the selected code-server version and checksum separately. The report stays in the image when it is promoted to a release. To inspect it in the container, run
 
 ```sh
-jq .versions /usr/local/share/devstation/build-versions.json
+jq '{versions, optional}' /usr/local/share/devstation/build-versions.json
 ```
 
-The report describes the built image. SDKs and optional clients installed at startup can change independently. Check those with `devstation sdk list` and `devstation tools list`. Local Docker builds resolve Kubernetes tools when the installer layer runs. Use `docker build --pull --no-cache -t agent-devstation:local .` to refresh everything locally.
+SDKs and their package managers are selected at runtime. Check them with `devstation sdk list`, `npm --version` and `pnpm --version`. Local Docker builds resolve Kubernetes tools and code-server when their build layers run. Use `docker build --pull --no-cache -t agent-devstation:local .` to refresh everything locally.
 
 Nightly publishing pulls the current Ubuntu 26.04 base and repeats package installation without using cached layers, applying available Ubuntu package upgrades. Pull-request builds can reuse cache. Nightly runs on a `main` push, a manual run, or a full workflow rerun; there is no scheduled updater. Releases continue promoting the tested nightly image.
 
@@ -167,7 +169,9 @@ Compose defaults to Python `3.14` and Node.js `24`; .NET, Java, Go, and Rust are
 
 Use numbers only: `24` follows the latest Node 24 release, `3.13` follows Python 3.13 patches, and `24.0.1` pins that exact Node release. `.x` is not accepted. Java also supports four-part versions; Rust `1` follows its stable channel. An unavailable version fails startup.
 
-Node installs include `node`, `npm`, `npx` and pnpm. The [devstation CLI](cli.md) can override individual SDK selectors until you reset them. [Node 25 and later no longer bundle Corepack](https://nodejs.org/en/blog/release/v25.0.0); install it separately if your project needs it.
+Node installs include `node`, `npm`, `npx` and `pnpm`. Installation and `devstation update` select the newest non-deprecated stable npm and pnpm releases whose declared Node version ranges include the selected runtime, up to each registry `latest` tag. An older Node patch may need an earlier npm major. The installer checks all three package commands before accepting the installation. Normal restarts reuse a complete installation.
+
+The [devstation CLI](cli.md) can override individual SDK selectors until you reset them. [Node 25 and later no longer bundle Corepack](https://nodejs.org/en/blog/release/v25.0.0). Install it separately if your project needs it.
 
 Run `docker compose up -d` after changing a selection. Compose recreates the container, then startup installs the selected SDKs under `/opt/sdk` and removes unselected ones. A normal restart reuses them. Startup logs say what was installed, reused, or removed. SDK commands and variables such as `JAVA_HOME` and `DOTNET_ROOT` work in agent shells and the editor terminal. Codex, Claude Code, and GitHub CLI are included independently of SDK choices.
 
@@ -216,7 +220,7 @@ After a successful `start`, the home volume remembers the choice and resumes Rem
 
 ## Browser editor
 
-Set `AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true` and a strong `AGENT_DEVSTATION_VSCODE_PASSWORD` in `.env`, then run `docker compose up -d`. The image downloads code-server on first use and verifies its architecture-specific SHA-256 checksum before extraction. Turning the editor off and recreating removes it. Its login page is separate from agent accounts. It opens `/home/dev/workspaces` and its terminal has the selected SDKs.
+Set `AGENT_DEVSTATION_VSCODE_EDITOR_ENABLED=true` and a strong `AGENT_DEVSTATION_VSCODE_PASSWORD` in `.env`, then run `docker compose up -d`. On first use the installer downloads the code-server release selected at build time, verifies its architecture-specific SHA-256 checksum before extraction and checks the executable version. Recreate with a newer image to upgrade the editor. Turning the editor off and recreating removes it. Its login page is separate from agent accounts. It opens `/home/dev/workspaces` and its terminal has the selected SDKs.
 
 Container port **8080** serves only the editor. For local access, uncomment the loopback port mapping in Compose. For remote access, configure your reverse proxy to reach `agent-devstation:8080` on a shared network, with TLS, proxy authentication, and WebSocket support. Keep code-server's own password enabled. Do not expose an agent protocol port or mount the Docker socket.
 

@@ -1,0 +1,62 @@
+{{- if .Values.monitoring.grafanaDashboard.enabled }}
+{{- $scope := include "agent-devstation.metricsSelector" . | replace "\"" "\\\"" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agent-devstation.fullname" . }}-dashboard
+  labels:
+    {{- include "agent-devstation.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  {{ .Release.Namespace }}-{{ .Release.Name }}-devstation.json: |
+    {
+      "title": "DevStation · {{ .Release.Namespace }}/{{ .Release.Name }}",
+      "uid": "devstation-{{ printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 20 }}",
+      "schemaVersion": 39,
+      "refresh": "30s",
+      "templating": {"list": [{"name": "prometheus", "label": "Prometheus", "type": "datasource", "query": "prometheus"}]},
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Remote Control",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 0, "y": 0, "w": 8, "h": 6},
+          "targets": [
+            {"refId": "A", "expr": "devstation_remote_requested{ {{ $scope }} }", "legendFormat": "Requested"},
+            {"refId": "B", "expr": "devstation_remote_connected{ {{ $scope }} }", "legendFormat": "Connected"}
+          ]
+        },
+        {
+          "id": 2, "type": "stat", "title": "Sandbox ready",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 8, "y": 0, "w": 8, "h": 6},
+          "targets": [{"refId": "A", "expr": "devstation_sandbox_ready{ {{ $scope }} }"}]
+        },
+        {
+          "id": 3, "type": "stat", "title": "Time since heartbeat",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 16, "y": 0, "w": 8, "h": 6},
+          "targets": [{"refId": "A", "expr": "time() - devstation_monitor_timestamp_seconds{ {{ $scope }} }"}],
+          "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+        },
+        {
+          "id": 4, "type": "timeseries", "title": "Storage used",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 0, "y": 6, "w": 16, "h": 8},
+          "targets": [{"refId": "A", "expr": "devstation_storage_used_ratio{ {{ $scope }} }", "legendFormat": "{{ "{{volume}}" }}"}],
+          "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []}
+        },
+        {
+          "id": 5, "type": "stat", "title": "Consecutive recovery attempts",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 16, "y": 6, "w": 8, "h": 8},
+          "targets": [{"refId": "A", "expr": "devstation_consecutive_retries{ {{ $scope }} }"}]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "Recovery events per 15 minutes",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 0, "y": 14, "w": 24, "h": 8},
+          "targets": [{"refId": "A", "expr": "sum by (result) (increase(devstation_recovery_total{ {{ $scope }} }[15m]))", "legendFormat": "{{ "{{result}}" }}"}]
+        }
+      ]
+    }
+{{- end }}

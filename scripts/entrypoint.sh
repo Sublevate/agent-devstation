@@ -20,6 +20,7 @@ ready_file=/run/agent-devstation/ready
 rm -f -- "$ready_file"
 if mountpoint -q /tmp; then chmod 1777 /tmp; fi
 [[ ${DEVSTATION_CACHE_DAYS-14} =~ ^[1-9][0-9]{0,3}$ ]] || { echo 'DEVSTATION_CACHE_DAYS must be between 1 and 9999' >&2; exit 2; }
+[[ ${DEVSTATION_METRICS-false} =~ ^(true|false)$ ]] || { echo 'DEVSTATION_METRICS must be true or false' >&2; exit 2; }
 
 case "$editor_enabled" in
   true|false) ;;

@@ -7,6 +7,10 @@ app.kubernetes.io/name: agent-devstation
 app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
 
+{{- define "agent-devstation.metricsSelector" -}}
+namespace="{{ .Release.Namespace }}",devstation_release="{{ .Release.Name }}"
+{{- end -}}
+
 {{- define "agent-devstation.labels" -}}
 {{ include "agent-devstation.selectorLabels" . }}
 app.kubernetes.io/managed-by: {{ .Release.Service | quote }}

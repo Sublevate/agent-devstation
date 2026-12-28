@@ -78,7 +78,8 @@ RUN mkdir -p /usr/local/libexec/docker/cli-plugins \
     && ln -s /opt/sdk/docker/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose \
     && ln -s /opt/sdk/docker/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 ENV PATH="${PATH}:/opt/sdk/docker:/opt/sdk/bin"
-COPY scripts/entrypoint.sh scripts/install-sdks.sh scripts/install-editor.sh \
+COPY scripts/entrypoint.sh scripts/install-sdks.sh scripts/resolve-node-tools.cjs \
+     scripts/install-editor.sh scripts/resolve-editor.sh \
      scripts/install-docker-cli.sh scripts/install-ffmpeg.sh scripts/install-playwright-browser.sh \
      scripts/cleanup-codex-packages.sh scripts/healthcheck.sh scripts/gitops.sh scripts/maintenance.sh \
      /usr/local/lib/agent-devstation/
@@ -90,9 +91,17 @@ RUN rm -rf /home/dev/.codex/tmp/arg0-linux /opt/codex/tmp/arg0-linux \
     && chmod 0755 /usr/local/bin/devstation /usr/local/bin/codex /usr/local/lib/agent-devstation/*.sh
 
 ARG SOURCE_SHA=local
+ARG EDITOR_B64=auto
 ENV DEVSTATION_REVISION=$SOURCE_SHA
 RUN cd /usr/local/share/devstation \
-    && jq --arg revision "$SOURCE_SHA" '{revision: $revision} + .' build-versions.json > report.json \
+    && bash /usr/local/lib/agent-devstation/resolve-editor.sh > editor.json \
+    && jq -e --arg revision "$SOURCE_SHA" --arg arch "$(dpkg --print-architecture)" --slurpfile selection editor.json ' \
+      select(($selection | length) == 1) | $selection[0] as $editor | \
+      select(($editor.version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and \
+             ($editor.sha256[$arch] | test("^[0-9a-f]{64}$"))) | \
+      {revision: $revision} + . + {optional: {"code-server": {version:$editor.version, sha256:$editor.sha256[$arch]}}} \
+    ' build-versions.json > report.json \
+    && rm editor.json \
     && mv report.json build-versions.json
 WORKDIR /home/dev/workspaces
 EXPOSE 8080

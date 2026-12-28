@@ -13,10 +13,11 @@ services:
       AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS: ${AGENT_DEVSTATION_CODEX_KEEP_PREVIOUS-2}
       AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS: ${AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS-3600}
       DEVSTATION_CACHE_DAYS: ${DEVSTATION_CACHE_DAYS-14}
+      DEVSTATION_METRICS: ${DEVSTATION_METRICS-false}
       UV_CACHE_DIR: /var/cache/devstation/uv
       PIP_CACHE_DIR: /var/cache/devstation/pip
       npm_config_cache: /var/cache/devstation/npm
-      npm_config_store_dir: /var/cache/devstation/pnpm-store
+      pnpm_config_store_dir: /var/cache/devstation/pnpm-store
       AGENT_DEVSTATION_SDK_PYTHON: ${AGENT_DEVSTATION_SDK_PYTHON-3.14}
       AGENT_DEVSTATION_SDK_NODE: ${AGENT_DEVSTATION_SDK_NODE-24}
       AGENT_DEVSTATION_SDK_DOTNET: ${AGENT_DEVSTATION_SDK_DOTNET-}
@@ -35,10 +36,11 @@ services:
       - ./workspaces:/home/dev/workspaces
       - devstation-home:/home/dev
       - devstation-cache:/var/cache/devstation
-    # Port 8080 serves only the optional code-server browser editor.
-    # Uncomment for local editor access; agents expose no HTTP port.
+    # Uncomment ports and the desired loopback mappings for local access.
+    # The editor (8080) and metrics (9090) are independently disabled by default.
     # ports:
     #   - "127.0.0.1:8080:8080"
+    #   - "127.0.0.1:9090:9090"
     restart: unless-stopped
 
 volumes:

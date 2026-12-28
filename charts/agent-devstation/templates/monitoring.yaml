@@ -1,0 +1,83 @@
+{{- $monitoring := .Values.monitoring }}
+{{- $scope := include "agent-devstation.metricsSelector" . }}
+{{- $labels := merge (include "agent-devstation.labels" . | fromYaml) $monitoring.labels }}
+{{- if $monitoring.podMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "agent-devstation.fullname" . }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "agent-devstation.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      relabelings:
+        - targetLabel: devstation_release
+          replacement: {{ .Release.Name | quote }}
+{{- end }}
+{{- if $monitoring.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "agent-devstation.fullname" . }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  groups:
+    - name: {{ .Release.Name }}.health
+      rules:
+        - alert: DevStationStorageWarning
+          expr: |
+            devstation_storage_used_ratio{ {{ $scope }} } >= 0.75
+            and devstation_storage_used_ratio{ {{ $scope }} } < 0.90
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ .Release.Name }} {{ "{{ $labels.volume }}" }} storage is at least 75% full'
+        - alert: DevStationStorageCritical
+          expr: devstation_storage_used_ratio{ {{ $scope }} } >= 0.90
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: '{{ .Release.Name }} {{ "{{ $labels.volume }}" }} storage is at least 90% full'
+        - alert: DevStationDisconnected
+          expr: |
+            devstation_remote_requested{ {{ $scope }} } == 1
+            and devstation_remote_connected{ {{ $scope }} } == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} Remote Control is requested but disconnected
+        - alert: DevStationRecoveryFailing
+          expr: devstation_consecutive_retries{ {{ $scope }} } >= 3
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} has made at least three consecutive recovery attempts
+        - alert: DevStationSandboxUnavailable
+          expr: devstation_sandbox_ready{ {{ $scope }} } == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} Codex sandbox check failed
+        - alert: DevStationMonitorMissing
+          expr: |
+            absent(devstation_monitor_timestamp_seconds{ {{ $scope }} })
+            or time() - devstation_monitor_timestamp_seconds{ {{ $scope }} } > 180
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ .Release.Name }} monitor heartbeat is missing or stale
+{{- end }}

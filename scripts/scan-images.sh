@@ -29,6 +29,7 @@ case $(uname -m) in
 esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+summarize=$(dirname "$(realpath "$0")")/summarize-scans.sh
 cd "$work"
 curl -fsSL --retry 3 --max-time 180 "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-$platform.tar.gz" -o trivy.tar.gz
 echo "$sha  trivy.tar.gz" | sha256sum --check
@@ -39,10 +40,7 @@ args=(--quiet --disable-telemetry --skip-version-check --timeout 15m --platform 
 ./trivy image "${args[@]}" --download-java-db-only
 scan() {
   ./trivy image "${args[@]}" --skip-db-update --skip-java-db-update --image-src "$1" \
-    --severity HIGH,CRITICAL --ignore-unfixed --format json --output "$3.json" "$2"
-  jq -e '(.Results | length) > 0 and (.Metadata.OS.Family == "ubuntu")' "$3.json" >/dev/null
-  jq -r '.Results[].Vulnerabilities[]? | select((.FixedVersion // "") != "") |
-      [.Severity,.VulnerabilityID,.PkgName] | @tsv' "$3.json" | LC_ALL=C sort -u > "$3.tsv"
+    --severity HIGH,CRITICAL --format json --output "$3.json" "$2"
 }
 if [[ "$mode" == published ]]; then
   scan remote "$image@$digest" after
@@ -50,16 +48,4 @@ else
   scan docker "$candidate" after
   if [[ -n "$digest" ]]; then scan remote "$image@$digest" before; fi
 fi
-{
-  echo "### Trivy · linux/$arch · fixable advisories by package"
-  echo
-  if [[ "$mode" == compare ]]; then
-    echo "Baseline digest: ${digest:-unavailable}"
-  else
-    echo "Published digest: $digest"
-  fi
-  awk '{ totals[$1]++ } END {printf "Critical %d · High %d\n",totals["CRITICAL"],totals["HIGH"]}' after.tsv
-  if [[ -f before.tsv ]]; then
-    echo "Added $(LC_ALL=C comm -13 before.tsv after.tsv | wc -l) · Removed $(LC_ALL=C comm -23 before.tsv after.tsv | wc -l)"
-  fi
-} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+bash "$summarize" "$mode" "$arch" "$digest" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

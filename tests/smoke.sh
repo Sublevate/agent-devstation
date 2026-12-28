@@ -57,6 +57,8 @@ docker run --rm -i --entrypoint bash "$image" -es <<'SH'
     --arg helm "$(helm version --template "{{.Version}}")" \
     --arg ffmpeg "$(dpkg-query -W -f='${Version}' ffmpeg)" '
     .revision == $revision and .platform == ("linux/" + $arch) and
+    (.optional["code-server"].version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and
+    (.optional["code-server"].sha256 | test("^[0-9a-f]{64}$")) and
     .versions.kubectl == ($kubectl | ltrimstr("v")) and
     .versions.helm == ($helm | ltrimstr("v")) and .versions.ffmpeg == $ffmpeg and
     ([.versions.codex,.versions.claude,.versions.gh,.versions.uv] | all(length > 0)) and
@@ -147,6 +149,7 @@ docker exec -u dev "$name" devstation checkpoint test "Checking rollout"
 docker exec -u dev "$name" devstation resume test | jq -e '.summary=="Checking rollout"'
 docker exec "$name" /usr/local/lib/agent-devstation/healthcheck.sh --live
 docker exec -u dev "$name" devstation status | grep 'Workstation ready'
+docker exec -u dev "$name" bash -c '! nc -z 127.0.0.1 9090'
 docker exec -u dev "$name" devstation tools list | grep 'kubectl'
 docker exec -u dev "$name" devstation tools install ffmpeg
 docker exec -i -u dev "$name" bash -s < tests/ffmpeg-functional.sh
@@ -254,7 +257,10 @@ wait_for_editor
 
 echo 'Checking SDK commands and editor login'
 docker exec -u dev "$name" bash -lc 'python3 --version && pnpm --version && node --version && dotnet --version && java -version && go version && rustc --version && cargo --version && test "$JAVA_HOME" = /opt/sdk/java/current && test "$DOTNET_ROOT" = /opt/sdk/dotnet/current'
-docker exec -u dev "$name" code-server --version
+docker exec -u dev "$name" bash -ec '
+  expected=$(jq -er ".optional[\"code-server\"].version" /usr/local/share/devstation/build-versions.json)
+  [[ $(code-server --version) == "$expected "* ]]
+'
 docker exec -i -u dev -e DOTNET_CLI_TELEMETRY_OPTOUT=1 "$name" bash -s < tests/sdk-functional.sh
 docker exec -u dev "$name" bash -lc 'curl -s -D - -o /dev/null http://127.0.0.1:8080/ | grep -qi "Location: ./login"'
 docker exec -u dev "$name" bash -lc 'curl -s -c /tmp/editor-cookie -o /dev/null -d password=smoke-only-password http://127.0.0.1:8080/login; curl -s -b /tmp/editor-cookie -D - -o /dev/null http://127.0.0.1:8080/ | grep -qi "Location: ./?folder=/home/dev/workspaces"'
@@ -316,8 +322,14 @@ docker exec -u dev "$name" devstation sdk reset node
 docker exec -u dev "$name" bash -lc 'node --version | grep -q "^v24\." && pnpm --version'
 
 docker rm -f "$name" >/dev/null
-docker run -d --name "$name" "$image" >/dev/null
-sleep 3
+docker run -d --name "$name" -e DEVSTATION_METRICS=true "$image" >/dev/null
+docker exec -u dev "$name" bash -ec '
+  for _ in {1..30}; do
+    if curl -fs --max-time 2 http://127.0.0.1:9090/metrics | grep -q "^devstation_remote_requested 0$"; then exit 0; fi
+    sleep 1
+  done
+  exit 1
+'
 docker exec -u dev "$name" bash -lc 'for sdk in python pip3 node npm npx corepack dotnet java javac go gofmt rustc cargo rustup code-server; do ! command -v "$sdk" || exit 1; done; test ! -e /opt/code-server'
 
 # Selected tools install at startup and work as dev. A project-owned Playwright

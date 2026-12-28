@@ -34,6 +34,7 @@ jobs:
       gh: ${{ steps.resolve.outputs.gh }}
       uv: ${{ steps.resolve.outputs.uv }}
       kube_tools_b64: ${{ steps.resolve.outputs.kube_tools_b64 }}
+      editor_b64: ${{ steps.resolve.outputs.editor_b64 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -88,6 +89,7 @@ jobs:
             GH_VERSION=${{ needs.image-versions.outputs.gh }}
             UV_VERSION=${{ needs.image-versions.outputs.uv }}
             KUBE_TOOLS_B64=${{ needs.image-versions.outputs.kube_tools_b64 }}
+            EDITOR_B64=${{ needs.image-versions.outputs.editor_b64 }}
           cache-to: type=gha,scope=agent-devstation-${{ matrix.arch }},mode=min,ignore-error=true
       - name: Export versions from the pushed image
         run: |
@@ -193,7 +195,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Scan immutable image for fixable vulnerabilities
+      - name: Scan immutable image for vulnerabilities
         env:
           DIGEST: ${{ needs.manifest.outputs.digest }}
         run: bash scripts/scan-images.sh published "${{ matrix.arch }}" "$DIGEST"

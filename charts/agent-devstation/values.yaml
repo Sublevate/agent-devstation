@@ -10,6 +10,22 @@ gid: 1000
 serviceAccountName: ""
 podAnnotations: {}
 
+# Creates a namespaced reader unless serviceAccountName selects an existing identity.
+clusterAccess:
+  enabled: false
+
+# Expose /metrics on the pod. Only PodMonitor and PrometheusRule require operator CRDs.
+monitoring:
+  enabled: false
+  # Extra labels used by Prometheus to select PodMonitor and PrometheusRule resources.
+  labels: {}
+  podMonitor:
+    enabled: false
+  prometheusRule:
+    enabled: false
+  grafanaDashboard:
+    enabled: false
+
 storage:
   cacheSize: 10Gi
   tmpSize: 10Gi

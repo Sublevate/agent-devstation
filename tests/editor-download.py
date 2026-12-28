@@ -1,5 +1,6 @@
 """Exercise the editor installer's curl retries with a local, interrupted download."""
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -39,9 +40,12 @@ with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Do
     half = len(data) // 2
     script = Path("scripts/install-editor.sh").read_text()
     script = script.replace("/opt/", f"{work}/").replace("/usr/local/bin/code-server", f"{work}/link")
-    script = re.sub(r"^version=.*", "version=1.2.3", script, flags=re.M)
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    report = work / "build-versions.json"
+    report.write_text(json.dumps({"platform": f"linux/{arch}", "optional": {
+        "code-server": {"version": "1.2.3", "sha256": hashlib.sha256(data).hexdigest()}}}))
+    script = script.replace("/usr/local/share/devstation/build-versions.json", str(report))
     script = re.sub(r"^url=.*", f"url=http://127.0.0.1:{server.server_port}/", script, flags=re.M)
-    script = re.sub(r"sha256=[0-9a-f]{64}", "sha256=" + hashlib.sha256(data).hexdigest(), script)
     script = script.replace("sleep 2", ":")
     binary.unlink()
     threading.Thread(target=server.serve_forever, daemon=True).start()

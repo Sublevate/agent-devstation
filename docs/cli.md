@@ -16,7 +16,7 @@ To run one command directly, use `docker exec -u dev agent-devspace devstation s
 | Command | What it does |
 | --- | --- |
 | `devstation status` | Shows local readiness, editor state, agent versions, Remote Control and installed SDKs. |
-| `devstation doctor` | Checks disk usage, the Codex sandbox, GitHub sign-in, cluster tools and Kubernetes connectivity when a kubeconfig exists. |
+| `devstation doctor` | Checks disk usage, the Codex sandbox, GitHub sign-in and installed tools. With a kubeconfig, it also checks cluster connectivity and detects the Argo CD and Longhorn APIs. |
 | `devstation codex status` | Reads Remote Control state over the local Codex socket. |
 | `devstation codex start` | Starts Remote Control and remembers the choice on success. |
 | `devstation codex stop` | Clears automatic recovery and stops Remote Control. |
@@ -24,7 +24,17 @@ To run one command directly, use `docker exec -u dev agent-devspace devstation s
 | `devstation claude status` | Prints the Claude Code version and runs its native authentication check. |
 | `devstation cleanup` | Runs the same Codex package retention and dedicated cache maintenance used by the background tasks. |
 
-A failed diagnostic returns nonzero. A headless workstation can still be healthy when GitHub is signed out or the host lacks sandbox support. See [agent authentication and phone pairing](guide.md#authentication).
+A failed required diagnostic returns nonzero. A headless workstation can still be healthy when GitHub is signed out or the host lacks sandbox support. See [agent authentication and phone pairing](guide.md#authentication).
+
+When Kubernetes is reachable, `doctor` uses API discovery to look for Argo CD applications and Longhorn volumes. For each detected API it runs `kubectl auth can-i list` in the relevant namespace. This checks permissions without reading application or volume records. It cannot confirm that a controller is healthy. The defaults are `argocd` and `longhorn-system`. Override the diagnostic namespaces with `DEVSTATION_ARGOCD_NAMESPACE` and `DEVSTATION_LONGHORN_NAMESPACE`. Missing APIs, restricted permissions and unavailable discovery are informational and do not affect the exit code.
+
+## Optional metrics
+
+The background monitor tracks Codex Remote Control and recovery even when metrics are disabled. Set `DEVSTATION_METRICS=true` in the container environment to enable the unauthenticated Prometheus endpoint on port 9090. Restrict access to trusted scrapers. Check it from the container with `curl -fsS http://127.0.0.1:9090/metrics`.
+
+For local host access with the supplied Compose file, uncomment `ports:` and the `127.0.0.1:9090:9090` mapping and run `docker compose up -d`. For Kubernetes see [monitoring with Helm](kubernetes.md#monitoring).
+
+The endpoint reports the monitor timestamp, requested and connected states, retry counts, recovery outcomes, filesystem usage by volume and a sandbox check every ten minutes. It uses fixed labels and numeric values. Scraping the endpoint does not run commands or expose session details, project names or credentials.
 
 ## SDKs and tools
 
@@ -50,7 +60,7 @@ The image includes full FFmpeg and the [Kubernetes tools](kubernetes.md). The tw
 ## Updates
 
 - `devstation update --check` shows the image revision and the current upstream main commit without changing installed software. Local builds report `local` unless built with `--build-arg SOURCE_SHA=...`.
-- `devstation update` refreshes selected SDKs within their configured version ranges, then checks the upstream revision. An exact version stays pinned. Keep project dependencies in the workspace because replacing an SDK replaces its global packages.
+- `devstation update` refreshes selected SDKs within their configured version ranges, then checks the upstream revision. An exact SDK version stays pinned. The command also refreshes npm and pnpm to compatible stable releases, preserving other global packages when Node stays at the same version. Keep project dependencies in the workspace because changing an SDK version replaces its global packages.
 - To update the base image, agents, system tools or the CLI itself, run `docker compose up -d` on the host or upgrade the Helm release to a new tag or digest. The CLI has no control over the host Docker daemon or the Kubernetes deployment.
 
 ## Repositories

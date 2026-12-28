@@ -6,6 +6,8 @@ A prebuilt workspace for **Codex**, **Claude Code** and GitHub CLI on Linux AMD6
 
 The image includes [full FFmpeg](docs/guide.md#ffmpeg), Kubernetes tools, ImageMagick, PDF utilities and the [devstation CLI](docs/cli.md). Select SDKs at startup or from the container terminal. [Docker client tools](docs/guide.md#docker-client-tools) and [Playwright Chromium](docs/guide.md#playwright-chromium) remain optional.
 
+On Kubernetes, you can opt into [read-only cluster access](docs/kubernetes.md#cluster-access) in the workstation namespace and [Prometheus metrics, alerts and a Grafana dashboard](docs/kubernetes.md#monitoring). Run `devstation doctor` to check Argo CD and Longhorn API availability and permissions.
+
 ```sh
 devstation status
 devstation sdk install dotnet 10
@@ -68,7 +70,7 @@ This enables the browser editor and Codex's Linux sandbox so you can use **eithe
          UV_CACHE_DIR: /var/cache/devstation/uv
          PIP_CACHE_DIR: /var/cache/devstation/pip
          npm_config_cache: /var/cache/devstation/npm
-         npm_config_store_dir: /var/cache/devstation/pnpm-store
+         pnpm_config_store_dir: /var/cache/devstation/pnpm-store
          AGENT_DEVSTATION_SDK_PYTHON: "3.14"
          AGENT_DEVSTATION_SDK_NODE: "24"
          AGENT_DEVSTATION_SDK_DOTNET: ""

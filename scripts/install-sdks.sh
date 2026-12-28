@@ -4,6 +4,7 @@ set -euo pipefail
 # Container writable layers are discarded on Compose recreation. A normal restart
 # keeps this layer, so matching installs are reused without a network request.
 sdk_root=/opt/sdk
+lib=$(cd "$(dirname "$0")" && pwd)
 # A project's global.json, go.mod or rust-toolchain can redirect version probes.
 cd "$sdk_root"
 
@@ -63,10 +64,31 @@ install_python() {
   "$sdk_root/python/current/bin/python3" -m ensurepip --upgrade
 }
 
+resolve_node_tools() {
+  local tool selected
+  node_tools=()
+  for tool in npm pnpm; do
+    selected=$(fetch --compressed -H 'Accept: application/vnd.npm.install-v1+json' "https://registry.npmjs.org/$tool" \
+      | "$sdk_root/node/current/bin/node" "$lib/resolve-node-tools.cjs") || return 1
+    [[ "$selected" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    node_tools+=("$selected")
+  done
+}
+
+node_tools_match() {
+  local bin="$sdk_root/node/current/bin"
+  [[ $("$bin/npm" --version) == "$1" && $("$bin/npx" --version) == "$1" && $("$bin/pnpm" --version) == "$2" ]]
+}
+
+install_node_tools() {
+  local prefix="$sdk_root/node/current"
+  echo "Installing npm $1 and pnpm $2"
+  "$prefix/bin/npm" install -g --prefix "$prefix" --ignore-scripts --no-audit --no-fund "npm@$1" "pnpm@$2"
+  node_tools_match "$1" "$2" || { echo "Could not verify npm $1 and pnpm $2" >&2; return 1; }
+}
+
 install_node() {
-  local version arch
-  version=$(fetch https://nodejs.org/dist/index.json | jq -r --arg p "$(requested_prefix "$1")" '[.[].version | ltrimstr("v") | select(. == $p or startswith($p + "."))][0] // empty')
-  [[ -n "$version" ]] || { echo "No Node.js release matches $1" >&2; return 1; }
+  local version=$1 arch
   arch=$(dpkg --print-architecture)
   [[ "$arch" == amd64 ]] && arch=x64
   mkdir -p "$sdk_root/node/$version"
@@ -74,7 +96,8 @@ install_node() {
   tar -xJf "$scratch/devstation-node.tar.xz" --strip-components=1 -C "$sdk_root/node/$version"
   rm "$scratch/devstation-node.tar.xz"
   ln -s "$version" "$sdk_root/node/current"
-  "$sdk_root/node/current/bin/npm" install -g --prefix "$sdk_root/node/current" --ignore-scripts --no-audit --no-fund pnpm@10.34.10
+  resolve_node_tools
+  install_node_tools "${node_tools[@]}"
 }
 
 install_dotnet() {
@@ -209,6 +232,7 @@ done
 # Paths in SDKs (notably Python and rustup) must point at their final location.
 replace_sdk() (
   local name=$1 version=$2 current='' scratch previous previous_version
+  local -a node_tools
   local target="${sdk_root:?}/${name:?}"
   scratch=$(mktemp -d)
   previous="$sdk_root/.$name.previous"
@@ -231,6 +255,17 @@ replace_sdk() (
     echo "Found $name $current; already installed"
     return 0
   fi
+  if [[ "$name" == node ]]; then
+    version=$(fetch https://nodejs.org/dist/index.json | jq -r --arg p "$version" '[.[].version | ltrimstr("v") | select(. == $p or startswith($p + "."))][0] // empty')
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "No Node.js release matches $2" >&2; exit 1; }
+    if [[ "$version" == "$current" ]]; then
+      resolve_node_tools
+      if node_tools_match "${node_tools[@]}"; then
+        echo "node $current, npm and pnpm already up to date"
+        return 0
+      fi
+    fi
+  fi
   if [[ -n "$current" ]]; then
     echo "Uninstalling $name $current (requested $version)"
     mv -- "$target" "$previous"
@@ -243,12 +278,19 @@ replace_sdk() (
     trap 'rm -rf -- "$scratch" "$target"' EXIT
   fi
   previous_version=$current
-  echo "Installing $name $version"
-  "install_$name" "$version"
+  if [[ "$name" == node && "$version" == "$previous_version" ]]; then
+    # Refresh the package managers on a copy, preserving other global packages
+    # and allowing the same EXIT trap to roll back any failure.
+    cp -a -- "$previous" "$target"
+    install_node_tools "${node_tools[@]}"
+  else
+    echo "Installing $name $version"
+    "install_$name" "$version"
+  fi
   current=$(installed_version "$name") || { echo "Could not verify $name $version" >&2; exit 1; }
   matches "$current" "$version" || { echo "$name installed $current, expected $version" >&2; exit 2; }
   # Keep global packages when an update resolved the same SDK version.
-  if [[ "$mode" == update && "$previous_version" == "$current" ]]; then
+  if [[ "$mode" == update && "$name" != node && "$previous_version" == "$current" ]]; then
     echo "$name $current already up to date"
     return 0  # The EXIT trap restores the previous tree.
   fi

@@ -123,7 +123,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Scan immutable image for fixable vulnerabilities
+      - name: Scan immutable image for vulnerabilities
         env:
           DIGEST: ${{ needs.release.outputs.digest }}
         run: bash scripts/scan-images.sh published "${{ matrix.arch }}" "$DIGEST"

@@ -3,7 +3,11 @@ set -euo pipefail
 
 # Keep the optional editor in the disposable container layer, like SDKs.
 # Its bundled Node runtime stays private to code-server, outside SDK PATH.
-version=4.138.0
+report=/usr/local/share/devstation/build-versions.json
+arch=$(dpkg --print-architecture)
+version=$(jq -er --arg arch "$arch" 'select(.platform == ("linux/" + $arch)) | .optional["code-server"].version' "$report")
+sha256=$(jq -er '.optional["code-server"].sha256' "$report")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]] || exit 1
 root=/opt/code-server
 editor_bin="$root/bin/code-server"
 version_file="$root/.agent-devstation-version"
@@ -24,13 +28,6 @@ if [[ -f "$version_file" && "$(< "$version_file")" == "$version" && -x "$editor_
   echo "Found code-server $version; already installed"
   exit 0
 fi
-
-arch=$(dpkg --print-architecture)
-case "$arch" in
-  amd64) sha256=5d63f26c5dabc2acd29610b9b27f413b016aa67019e2cfcdf54031625e18f535 ;;
-  arm64) sha256=fbebf4b18e97a5a48b7b105be0161d411e54ccfb53a1ffb1673c16518024fa30 ;;
-  *) echo "Unsupported code-server architecture: $arch" >&2; exit 1 ;;
-esac
 
 mkdir "$stage"
 trap 'rm -rf -- "$stage"' EXIT
