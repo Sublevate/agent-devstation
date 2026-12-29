@@ -47,7 +47,9 @@ storage:
     existingClaim: my-projects
 ```
 
-The pod requests half a CPU and 1 GiB RAM and defaults to limits of 4 CPUs and 8 GiB. Separate disposable volumes provide 10 GiB each for cache and temporary files and 1 GiB for shared memory. Set `resources`, `storage.cacheSize`, `storage.tmpSize` and `sharedMemorySize` to adjust them. The daily cache task uses `storage.cacheDays` for old pip HTTP files and npm logs. Startup allows 30 minutes by default for SDK and editor downloads.
+The pod requests 2 CPUs and 4 GiB of RAM by default, with limits of 8 CPUs and 8 GiB of RAM. If no eligible node can accommodate the requests, lower `resources.requests` in your values file before installing or upgrading. Set `resources.limits` to adjust the limits.
+
+Separate disposable volumes provide 10 GiB each for cache and temporary files and 1 GiB for shared memory. Set `storage.cacheSize`, `storage.tmpSize` and `sharedMemorySize` to adjust them. The daily cache task uses `storage.cacheDays` for old pip HTTP files and npm logs. Startup allows 30 minutes by default for SDK and editor downloads.
 
 New claims have Helm’s keep annotation. Removing the namespace still removes namespaced claims. Back them up and manage their lifecycle deliberately, including when a GitOps controller manages the resources. To use claims created by an existing installation, set `storage.home.existingClaim` and `storage.workspaces.existingClaim` to their names. Stop the previous workload before starting this one with its claims. The chart does not create claims for which an existing claim is specified.
 
@@ -154,8 +156,27 @@ monitoring:
 ```
 
 - `podMonitor` configures a scrape every 30 seconds. `prometheusRule` creates alerts. Each requires its corresponding [Prometheus Operator CRD](https://prometheus-operator.dev/docs/api-reference/api/) and a Prometheus instance configured to select its namespace and labels. `monitoring.labels` overrides metadata labels on both objects while preserving the pod selector. Helm reserves `app.kubernetes.io/managed-by` for ownership.
-- `grafanaDashboard` creates a ConfigMap labeled `grafana_dashboard=1`. Configure your Grafana dashboard sidecar to watch this namespace and label, or import the JSON manually. Select your Prometheus data source in the dashboard. Panels show Remote Control, sandbox readiness, heartbeat age, storage usage, failed checks, retries and recovery events.
+- `grafanaDashboard` creates a ConfigMap labeled `grafana_dashboard=1`. Configure your Grafana dashboard sidecar to watch this namespace and label, or import the JSON manually. Select your Prometheus data source in the dashboard.
 - If you use your own scrape configuration, supply the target labels `namespace=<release namespace>` and `devstation_release=<Helm release name>`. The dashboard and alerts use both to isolate each workstation.
+
+### Workstation dashboard
+
+The dashboard shows Remote Control, sandbox readiness, heartbeat age, storage usage, failed checks, retries and recovery events. The resource graphs show the latest and peak values over the selected time range.
+
+| Panel | What it shows |
+|---|---|
+| CPU usage | Workstation CPU use in millicores. 1,000 mCPU equals one core. |
+| CPU throttling | Percentage of CPU quota periods with at least one throttle. A brief throttle counts for the whole period. |
+| RAM usage | The workstation container's memory working set in MiB or GiB. |
+| Container uptime | Time since the current workstation container started. |
+| Container restarts | Restarts of the workstation container in the current pod. Replacing the pod resets the count. |
+| OOM events | Increases observed in each container's out-of-memory counter during the selected range, including previous pods. Events between the last scrape and a container exit can be missed. |
+| Network traffic | Bytes received and sent per second across the pod's non-loopback interfaces. This includes sidecars. |
+| Disk I/O | Bytes read and written per second across the devices reported for the workstation container. |
+
+The restart count comes from [kube-state-metrics](https://github.com/kubernetes/kube-state-metrics/blob/main/docs/metrics/workload/pod-metrics.md). The other panels in the table use [kubelet/cAdvisor metrics](https://github.com/google/cadvisor/blob/master/docs/storage/prometheus.md). The dashboard matches these metrics to the PodMonitor's `up` series by namespace, pod and, when present, cluster. Custom scrape targets must retain matching `pod` and `cluster` labels. No Kubernetes API access from the workstation is required.
+
+Set the Grafana Prometheus data source's scrape interval to match the kubelet scrape interval so [Grafana can calculate rates](https://grafana.com/docs/grafana/latest/datasources/prometheus/template-variables/#use-__rate_interval). Missing metrics or mismatched labels leave the affected panel empty. The throttling panel also stays empty when no quota periods were reported.
 
 ### Alert behavior
 

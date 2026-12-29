@@ -22,6 +22,10 @@ grep -q 'livenessProbe:' "$work/headless.yaml"
 grep -q 'healthcheck.sh, --live' "$work/headless.yaml"
 grep -q 'sizeLimit: "10Gi"' "$work/headless.yaml"
 grep -q 'sizeLimit: "1Gi"' "$work/headless.yaml"
+grep -A2 '^            requests:$' "$work/headless.yaml" | grep -q 'cpu: "2"$'
+grep -A2 '^            requests:$' "$work/headless.yaml" | grep -q 'memory: 4Gi$'
+grep -A2 '^            limits:$' "$work/headless.yaml" | grep -q 'cpu: "8"$'
+grep -A2 '^            limits:$' "$work/headless.yaml" | grep -q 'memory: 8Gi$'
 grep -q 'ghcr.io/sublevate/agent-devstation:latest' "$work/headless.yaml"
 test "$(grep -c 'helm.sh/resource-policy: keep' "$work/headless.yaml")" = 2
 grep -q 'type: Recreate' "$work/headless.yaml"
@@ -66,6 +70,7 @@ helm template sandbox "$chart" --set codex.cleanupTimezone=UTC \
   --set storage.home.existingClaim=home,storage.workspaces.size=50Gi > "$work/sandbox.yaml"
 grep -q 'localhostProfile: devstation.json' "$work/sandbox.yaml"
 grep -q 'appArmorProfile:' "$work/sandbox.yaml"
+grep -A2 '^            limits:$' "$work/sandbox.yaml" | grep -q 'cpu: 2$'
 grep -q 'storage: "50Gi"' "$work/sandbox.yaml"
 test "$(grep -c '^kind: PersistentVolumeClaim$' "$work/sandbox.yaml")" = 1
 
@@ -288,7 +293,20 @@ first=$(dashboard_file prod team-a)
 second=$(dashboard_file a-prod team)
 [[ -n "$first" && -n "$second" && "$first" != "$second" ]]
 sed -n '/^    {$/,/^    }$/p' "$work/grafanaDashboard.yaml" | jq -e '
-  (.panels | length) == 7 and
+  (.panels | length) == 15 and
+  ([.panels[].id] | unique | length) == 15 and
+  ([.panels[].gridPos | . as $p | range(.y; .y+.h) as $y | range($p.x; $p.x+$p.w) as $x | [$x,$y]]
+    | length == (unique | length)) and
+  any(.panels[]; .title == "CPU usage" and .fieldConfig.defaults.unit == "suffix: mCPU"
+    and (.targets[0].expr | contains("rate(container_cpu_usage_seconds_total") and contains("[$__rate_interval]"))) and
+  any(.panels[]; .title == "RAM usage" and .fieldConfig.defaults.unit == "bytes"
+    and (.targets[0].expr | contains("container_memory_working_set_bytes"))) and
+  any(.panels[]; .title == "CPU throttling" and .fieldConfig.defaults.unit == "percentunit") and
+  any(.panels[]; .title == "Container uptime" and .fieldConfig.defaults.unit == "dtdurations") and
+  any(.panels[]; .title == "Container restarts" and .type == "stat") and
+  any(.panels[]; .title == "OOM events" and .type == "stat") and
+  ([.panels[] | select(.fieldConfig.defaults.unit == "binBps") | .targets[].legendFormat] | sort)
+    == ["Read", "Received", "Sent", "Written"] and
   all(.panels[] | select(.type == "stat") | .targets[]; .instant == true) and
   any(.panels[].targets[]; .expr | contains("devstation_remote_probe_error")) and
   any(.panels[].targets[]; .expr | contains("devstation_storage_probe_error")) and
