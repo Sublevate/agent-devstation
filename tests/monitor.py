@@ -8,6 +8,8 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 runtime = runpy.run_path(sys.argv.pop())
@@ -129,6 +131,29 @@ class Recovery(unittest.TestCase):
         self.assertNotIn('volume="cache"', text)
         self.assertNotIn("private path", text)
 
+    def test_cleanup_timestamps(self):
+        with TemporaryDirectory() as directory, patch.dict(globals_, monitor_dir=Path(directory)):
+            root = Path(directory)
+            for name, when in (("codex_packages-last_run", 100), ("codex_packages-next_run", 700),
+                               ("docker_images-next_run", 10800), ("cache-last_run", 120)):
+                marker = root / f"cleanup-{name}"
+                marker.touch()
+                os.utime(marker, (when, when))
+            # Never follow links, consume file contents, or expose arbitrary labels.
+            (root / "cleanup-cache-next_run").symlink_to(root / "cleanup-cache-last_run")
+            (root / "cleanup-private-last_run").touch()
+            text = runtime["metrics_payload"](False, "offline", 150, True, 0, {}).decode()
+            # A stopped worker can leave its scheduled time behind.
+            later = runtime["metrics_payload"](False, "offline", 701, True, 0, {}).decode()
+        self.assertNotIn('devstation_cleanup_next_run_timestamp_seconds{cleanup="codex_packages"}', later)
+        self.assertIn('devstation_cleanup_next_run_timestamp_seconds{cleanup="docker_images"} 10800', later)
+        self.assertCountEqual([line for line in text.splitlines() if line.startswith("devstation_cleanup_")], [
+            'devstation_cleanup_last_run_timestamp_seconds{cleanup="codex_packages"} 100',
+            'devstation_cleanup_next_run_timestamp_seconds{cleanup="codex_packages"} 700',
+            'devstation_cleanup_next_run_timestamp_seconds{cleanup="docker_images"} 10800',
+            'devstation_cleanup_last_run_timestamp_seconds{cleanup="cache"} 120',
+        ])
+
     def test_metrics_http(self):
         with patch.dict(os.environ, DEVSTATION_METRICS="true", AGENT_DEVSTATION_VSCODE_PASSWORD="secret-marker"):
             server = runtime["metrics_server"](("127.0.0.1", 0))
@@ -143,8 +168,10 @@ class Recovery(unittest.TestCase):
             response = client.getresponse()
             self.assertEqual(response.status, 200)
             text = response.read().decode()
-            self.assertEqual(text.count("# HELP devstation_"), 9)
-            self.assertEqual(text.count("# TYPE devstation_"), 9)
+            self.assertEqual(text.count("# HELP devstation_"), 11)
+            self.assertEqual(text.count("# TYPE devstation_"), 11)
+            for event in ("last_run", "next_run"):
+                self.assertIn(f"# TYPE devstation_cleanup_{event}_timestamp_seconds gauge\n", text)
             for sample in ["remote_requested 1", "remote_connected 0", "monitor_timestamp_seconds 1",
                            "remote_probe_error 0", "sandbox_ready 1", "consecutive_retries 1",
                            'recovery_total{result="quota"} 1', 'storage_probe_error{volume="home"} 0',

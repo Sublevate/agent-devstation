@@ -6,6 +6,8 @@ cache=/var/cache/devstation
 days=${DEVSTATION_CACHE_DAYS:-14}
 [[ "$days" =~ ^[1-9][0-9]{0,3}$ ]] || exit 2
 mountpoint -q "$cache" || exit 0
+# shellcheck source=scripts/cleanup-schedule.sh
+source "$(dirname "$0")/cleanup-schedule.sh"
 cd "$cache"
 exec 8>>"$cache/.maintenance.lock"
 while true; do
@@ -15,6 +17,7 @@ while true; do
   else
     flock 8
   fi
+  record_cleanup_time cache last_run
   if command -v npm >/dev/null; then
     npm cache verify --cache "$cache/npm" || echo 'npm cache verification failed' >&2
   fi
@@ -28,5 +31,5 @@ while true; do
   UV_CACHE_DIR="$cache/uv" uv cache prune --ci || echo 'uv cache busy or unavailable' >&2
   flock -u 8
   [[ ${1-} != --once ]] || exit 0
-  sleep 86400
+  wait_for_cleanup cache 86400
 done

@@ -21,7 +21,8 @@ home = Path.home()
 codex = Path(os.environ.get("CODEX_HOME", home / ".codex"))
 intent = codex / ".agent-devstation-remote-control-enabled"
 socket = codex / "app-server-control/app-server-control.sock"
-heartbeat = Path("/run/agent-devstation/monitor/heartbeat")
+monitor_dir = Path("/run/agent-devstation/monitor")
+heartbeat = monitor_dir / "heartbeat"
 lib = Path("/usr/local/lib/agent-devstation")
 native_codex = "/opt/codex/packages/standalone/current/bin/codex"
 cluster_tools = "kubectl helm kustomize kubectx kubens argocd talosctl yq jq".split()
@@ -232,6 +233,20 @@ def metrics_payload(wanted, status, timestamp, sandbox_ready, retries, recoverie
     for name, ratio in readings:
         if ratio is not None:
             lines.append(f'devstation_storage_used_ratio{{volume="{name}"}} {ratio:.5f}')
+    for event, description in (
+        ("last_run", "Unix time when the most recent cleanup attempt started."),
+        ("next_run", "Unix time of the next scheduled cleanup."),
+    ):
+        metric = f"devstation_cleanup_{event}_timestamp_seconds"
+        lines.extend([f"# HELP {metric} {description}", f"# TYPE {metric} gauge"])
+        cutoff = timestamp if event == "next_run" else 0
+        for cleanup in ("codex_packages", "docker_images", "cache"):
+            try:
+                marker = (monitor_dir / f"cleanup-{cleanup}-{event}").lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(marker.st_mode) and marker.st_mtime > cutoff:
+                lines.append(f'{metric}{{cleanup="{cleanup}"}} {int(marker.st_mtime)}')
     lines.append("# HELP devstation_recovery_total Remote Control recovery attempts by result.")
     lines.append("# TYPE devstation_recovery_total counter")
     for result, count in recoveries.items():

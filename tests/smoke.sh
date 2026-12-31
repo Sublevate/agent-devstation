@@ -509,8 +509,20 @@ docker exec -u dev "$name" devstation sdk reset node
 docker exec -u dev "$name" bash -lc 'node --version | grep -q "^v24\." && pnpm --version'
 
 docker rm -f "$name" >/dev/null
-run_workstation -d --name "$name" -e DEVSTATION_METRICS=true "$image" >/dev/null
+run_workstation -d --name "$name" -e DEVSTATION_METRICS=true \
+  -e AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS=600 -v "$cache_volume:/var/cache/devstation" "$image" >/dev/null
 check_metrics
+# The cache worker may finish after the monitor's first update.
+docker exec -u dev "$name" bash -ec '
+  for _ in {1..45}; do
+    metrics=$(curl -fs --max-time 2 http://127.0.0.1:9090/metrics)
+    if [[ $(grep -Ec "^devstation_cleanup_(last|next)_run_timestamp_seconds[{]cleanup=\"(codex_packages|cache)\"[}] [1-9][0-9]*$" <<< "$metrics") == 4 ]]; then
+      exit 0
+    fi
+    sleep 1
+  done
+  exit 1
+'
 docker exec -u dev "$name" bash -lc 'for sdk in python pip3 node npm npx corepack dotnet java javac go gofmt rustc cargo rustup code-server; do ! command -v "$sdk" || exit 1; done; test ! -e /opt/code-server'
 
 # Selected tools install at startup and work as dev. A project-owned Playwright

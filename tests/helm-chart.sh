@@ -288,7 +288,16 @@ first=$(dashboard_file prod team-a)
 second=$(dashboard_file a-prod team)
 [[ -n "$first" && -n "$second" && "$first" != "$second" ]]
 sed -n '/^    {$/,/^    }$/p' "$work/grafanaDashboard.yaml" | jq -e '
-  (.panels | length) == 7 and
+  def cleanup_panel($metric; $filter):
+    any(.panels[];
+      .type == "stat" and .fieldConfig.defaults.unit == "dateTimeAsIso" and
+      all(.targets[].expr; contains($metric) and contains($filter) and endswith("* 1000")) and
+      any(.targets[].expr; contains("cleanup=\"codex_packages\"")) and
+      any(.targets[].expr; contains("cleanup=\"docker_images\"")) and
+      any(.targets[].expr; contains("cleanup=\"cache\"")));
+  (.panels | length) == 9 and
+  cleanup_panel("devstation_cleanup_last_run_timestamp_seconds"; "> 0") and
+  cleanup_panel("devstation_cleanup_next_run_timestamp_seconds"; "> time()") and
   all(.panels[] | select(.type == "stat") | .targets[]; .instant == true) and
   any(.panels[].targets[]; .expr | contains("devstation_remote_probe_error")) and
   any(.panels[].targets[]; .expr | contains("devstation_storage_probe_error")) and

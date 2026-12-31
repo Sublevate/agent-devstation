@@ -154,8 +154,17 @@ monitoring:
 ```
 
 - `podMonitor` configures a scrape every 30 seconds. `prometheusRule` creates alerts. Each requires its corresponding [Prometheus Operator CRD](https://prometheus-operator.dev/docs/api-reference/api/) and a Prometheus instance configured to select its namespace and labels. `monitoring.labels` overrides metadata labels on both objects while preserving the pod selector. Helm reserves `app.kubernetes.io/managed-by` for ownership.
-- `grafanaDashboard` creates a ConfigMap labeled `grafana_dashboard=1`. Configure your Grafana dashboard sidecar to watch this namespace and label, or import the JSON manually. Select your Prometheus data source in the dashboard. Panels show Remote Control, sandbox readiness, heartbeat age, storage usage, failed checks, retries and recovery events.
+- `grafanaDashboard` creates a ConfigMap labeled `grafana_dashboard=1`. Configure your Grafana dashboard sidecar to watch this namespace and label, or import the JSON manually. Select your Prometheus data source to see Remote Control status, sandbox readiness, heartbeat age, storage usage, failed checks, recovery attempts and outcomes, and cleanup times.
 - If you use your own scrape configuration, supply the target labels `namespace=<release namespace>` and `devstation_release=<Helm release name>`. The dashboard and alerts use both to isolate each workstation.
+
+### Cleanup times
+
+Grafana displays the following Unix timestamps in the dashboard time zone. The `cleanup` label identifies Codex packages (`codex_packages`), Docker images (`docker_images`) or the package cache (`cache`).
+
+- **Last cleanup start** (`devstation_cleanup_last_run_timestamp_seconds`) shows the latest attempt since container startup, including manual runs. A timestamp appears even if the attempt failed or found nothing to remove.
+- **Next scheduled cleanup** (`devstation_cleanup_next_run_timestamp_seconds`) appears while a worker waits for its next automatic run. Manual runs leave that schedule unchanged. Disabled jobs have no next run.
+
+The [Codex](#codex-package-maintenance) and [Docker](#local-docker-image-cleanup) workers use `codex.cleanupTimezone` for their daily schedules. A positive `codex.cleanupIntervalSeconds` overrides only the Codex schedule. With a dedicated cache mount, cache maintenance runs at startup and waits 24 hours after each run.
 
 ### Alert behavior
 
