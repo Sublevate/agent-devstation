@@ -293,8 +293,17 @@ first=$(dashboard_file prod team-a)
 second=$(dashboard_file a-prod team)
 [[ -n "$first" && -n "$second" && "$first" != "$second" ]]
 sed -n '/^    {$/,/^    }$/p' "$work/grafanaDashboard.yaml" | jq -e '
-  (.panels | length) == 15 and
-  ([.panels[].id] | unique | length) == 15 and
+  def cleanup_panel($metric; $filter):
+    any(.panels[];
+      .type == "stat" and .fieldConfig.defaults.unit == "dateTimeAsIso" and
+      all(.targets[].expr; contains($metric) and contains($filter) and endswith("* 1000")) and
+      any(.targets[].expr; contains("cleanup=\"codex_packages\"")) and
+      any(.targets[].expr; contains("cleanup=\"docker_images\"")) and
+      any(.targets[].expr; contains("cleanup=\"cache\"")));
+  (.panels | length) == 17 and
+  cleanup_panel("devstation_cleanup_last_run_timestamp_seconds"; "> 0") and
+  cleanup_panel("devstation_cleanup_next_run_timestamp_seconds"; "> time()") and
+  ([.panels[].id] | unique | length) == 17 and
   ([.panels[].gridPos | . as $p | range(.y; .y+.h) as $y | range($p.x; $p.x+$p.w) as $x | [$x,$y]]
     | length == (unique | length)) and
   any(.panels[]; .title == "CPU usage" and .fieldConfig.defaults.unit == "suffix: mCPU"

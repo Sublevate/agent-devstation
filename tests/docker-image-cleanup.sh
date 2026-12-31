@@ -3,7 +3,11 @@
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-worker=scripts/cleanup-docker-images.sh
+worker=$work/cleanup-docker-images.sh
+mkdir "$work/monitor"
+cp scripts/cleanup-docker-images.sh "$worker"
+sed "s|/run/agent-devstation/monitor|$work/monitor|g" scripts/cleanup-schedule.sh > "$work/cleanup-schedule.sh"
+export DEVSTATION_METRICS=true marker=$work/monitor/cleanup-docker_images
 export PATH="$work:$PATH" work
 export DOCKER_HOST=tcp://project.invalid:2376 DOCKER_CONTEXT=unrelated
 export DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=/test-certs
@@ -12,10 +16,13 @@ unset AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_ENABLED AGENT_DEVSTATION_DOCKER_IMAG
 
 cat > "$work/date" <<'SH'
 #!/bin/bash
-if [[ -f "$work/calls" ]]; then echo 10800; else echo 10799; fi
+if [[ -f "$work/now" ]]; then cat "$work/now"; else echo 10799; fi
 SH
 cat > "$work/sleep" <<'SH'
 #!/bin/bash
+due=$(($(date +%s) + $1))
+[[ $(stat -c %Y "$marker-next_run") == "$due" ]] || exit 1
+echo "$due" > "$work/now"
 echo "$1" >> "$work/delays"
 [[ $(wc -l < "$work/delays") -le 2 ]]
 SH
@@ -23,6 +30,7 @@ cat > "$work/docker" <<'SH'
 #!/bin/bash
 set -eu
 [[ -s $work/delays && -z ${DOCKER_CONTEXT-} && $DOCKER_TLS_VERIFY == 1 && $DOCKER_CERT_PATH == /test-certs ]]
+[[ ! -e "$marker-next_run" && $(stat -c %Y "$marker-last_run") == "$(date +%s)" ]]
 echo "$*" >> "$work/calls"
 # A daemon outage on the first attempt must not stop tomorrow's cleanup.
 [[ $(wc -l < "$work/calls") -gt 1 ]]
@@ -58,6 +66,8 @@ for bad in DOCKER_HOST= DOCKER_HOST=tcp:// AGENT_DEVSTATION_DOCKER_CLI_ENABLED=i
 done
 test ! -e "$work/delays"
 test ! -e "$work/calls"
+test ! -e "$marker-next_run"
+test ! -e "$marker-last_run"
 
 check_schedule() {
   AGENT_DEVSTATION_CODEX_CLEANUP_INTERVAL_SECONDS="$1" bash "$worker" --watch 2>"$work/log"
@@ -65,7 +75,7 @@ check_schedule() {
   diff -u <(printf '1\n86400\n86400\n') "$work/delays"
   expected="--host $DOCKER_HOST image prune --all --force --filter until=${2}h"
   diff -u <(printf '%s\n' "$expected" "$expected") "$work/calls"
-  rm "$work/delays" "$work/calls"
+  rm "$work/delays" "$work/calls" "$work/now"
 }
 check_schedule 0 168
 AGENT_DEVSTATION_DOCKER_IMAGE_CLEANUP_DAYS=14 check_schedule 600 336

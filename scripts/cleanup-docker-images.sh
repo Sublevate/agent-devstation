@@ -52,6 +52,7 @@ fi
 
 # Pin the deployment's endpoint, regardless of changes to the interactive context.
 prune_images() {
+  record_cleanup_time docker_images last_run
   echo "Removing unused Docker images created more than $days days ago" >&2
   env -u DOCKER_CONTEXT timeout -k 15s 5m docker --host "$DOCKER_HOST" image prune \
     --all --force --filter "until=$((days * 24))h"
@@ -61,6 +62,6 @@ prune_images() {
 source "$(dirname "$0")/cleanup-schedule.sh"
 case ${1-} in
   --check) exit 0 ;;
-  --watch) watch_cleanup prune_images "Docker image" ;;
+  --watch) watch_cleanup prune_images "Docker image" docker_images ;;
   *) echo 'Usage: cleanup-docker-images.sh --check|--watch|--running' >&2; exit 2 ;;
 esac

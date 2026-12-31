@@ -158,6 +158,32 @@ data:
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
           "gridPos": {"x": 19, "y": 29, "w": 5, "h": 8},
           "targets": [{"refId": "A", "expr": "devstation_sandbox_ready{ {{ $scope }} }", "instant": true}]
+        },
+        {
+          "id": 16, "type": "stat", "title": "Last cleanup start",
+          "description": "Most recent attempt since startup, including manual runs. A start time does not indicate success.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 0, "y": 37, "w": 12, "h": 7},
+          "targets": [
+            {"refId": "A", "expr": "(devstation_cleanup_last_run_timestamp_seconds{ {{ $scope }},cleanup=\"codex_packages\" } > 0) * 1000", "instant": true, "legendFormat": "Codex packages"},
+            {"refId": "B", "expr": "(devstation_cleanup_last_run_timestamp_seconds{ {{ $scope }},cleanup=\"docker_images\" } > 0) * 1000", "instant": true, "legendFormat": "Docker images"},
+            {"refId": "C", "expr": "(devstation_cleanup_last_run_timestamp_seconds{ {{ $scope }},cleanup=\"cache\" } > 0) * 1000", "instant": true, "legendFormat": "Package cache"}
+          ],
+          "options": {"textMode": "value_and_name", "graphMode": "none"},
+          "fieldConfig": {"defaults": {"unit": "dateTimeAsIso"}, "overrides": []}
+        },
+        {
+          "id": 17, "type": "stat", "title": "Next scheduled cleanup",
+          "description": "Next automatic run for each scheduled cleanup. Manual runs leave the schedule unchanged.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 12, "y": 37, "w": 12, "h": 7},
+          "targets": [
+            {"refId": "A", "expr": "(devstation_cleanup_next_run_timestamp_seconds{ {{ $scope }},cleanup=\"codex_packages\" } > time()) * 1000", "instant": true, "legendFormat": "Codex packages"},
+            {"refId": "B", "expr": "(devstation_cleanup_next_run_timestamp_seconds{ {{ $scope }},cleanup=\"docker_images\" } > time()) * 1000", "instant": true, "legendFormat": "Docker images"},
+            {"refId": "C", "expr": "(devstation_cleanup_next_run_timestamp_seconds{ {{ $scope }},cleanup=\"cache\" } > time()) * 1000", "instant": true, "legendFormat": "Package cache"}
+          ],
+          "options": {"textMode": "value_and_name", "graphMode": "none"},
+          "fieldConfig": {"defaults": {"unit": "dateTimeAsIso"}, "overrides": []}
         }
       ]
     }

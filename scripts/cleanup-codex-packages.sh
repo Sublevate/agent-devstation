@@ -22,6 +22,7 @@ release_in_use() {
 
 cleanup() (
   local daemon_dir releases current release name history retained=0
+  record_cleanup_time codex_packages last_run
   daemon_dir=${CODEX_HOME:-$HOME/.codex}/packages/app-server-daemon
   [[ -d "$daemon_dir/releases" ]] || return 0
   daemon_dir=$(realpath -e -- "$daemon_dir") || return 1
@@ -66,6 +67,6 @@ cleanup() (
 case "${1:---once}" in
   --check) daily_delay "$(date +%s)" >/dev/null ;;
   --once) cleanup ;;
-  --watch) watch_cleanup cleanup "Codex package" "$interval" ;;
+  --watch) watch_cleanup cleanup "Codex package" codex_packages "$interval" ;;
   *) echo 'Usage: cleanup-codex-packages.sh [--check|--once|--watch]' >&2; exit 2 ;;
 esac

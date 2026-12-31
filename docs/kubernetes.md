@@ -161,7 +161,7 @@ monitoring:
 
 ### Workstation dashboard
 
-The dashboard shows Remote Control, sandbox readiness, heartbeat age, storage usage, failed checks, retries and recovery events. The resource graphs show the latest and peak values over the selected time range.
+The dashboard shows Remote Control, sandbox readiness, heartbeat age, storage usage, failed checks, recovery attempts and outcomes, and [cleanup times](#cleanup-times). The resource graphs show the latest and peak values over the selected time range.
 
 | Panel | What it shows |
 |---|---|
@@ -177,6 +177,15 @@ The dashboard shows Remote Control, sandbox readiness, heartbeat age, storage us
 The restart count comes from [kube-state-metrics](https://github.com/kubernetes/kube-state-metrics/blob/main/docs/metrics/workload/pod-metrics.md). The other panels in the table use [kubelet/cAdvisor metrics](https://github.com/google/cadvisor/blob/master/docs/storage/prometheus.md). The dashboard matches these metrics to the PodMonitor's `up` series by namespace, pod and, when present, cluster. Custom scrape targets must retain matching `pod` and `cluster` labels. No Kubernetes API access from the workstation is required.
 
 Set the Grafana Prometheus data source's scrape interval to match the kubelet scrape interval so [Grafana can calculate rates](https://grafana.com/docs/grafana/latest/datasources/prometheus/template-variables/#use-__rate_interval). Missing metrics or mismatched labels leave the affected panel empty. The throttling panel also stays empty when no quota periods were reported.
+
+### Cleanup times
+
+Grafana displays the following Unix timestamps in the dashboard time zone. The `cleanup` label identifies Codex packages (`codex_packages`), Docker images (`docker_images`) or the package cache (`cache`).
+
+- **Last cleanup start** (`devstation_cleanup_last_run_timestamp_seconds`) shows the latest attempt since container startup, including manual runs. A timestamp appears even if the attempt failed or found nothing to remove.
+- **Next scheduled cleanup** (`devstation_cleanup_next_run_timestamp_seconds`) appears while a worker waits for its next automatic run. Manual runs leave that schedule unchanged. Disabled jobs have no next run.
+
+The [Codex](#codex-package-maintenance) and [Docker](#local-docker-image-cleanup) workers use `codex.cleanupTimezone` for their daily schedules. A positive `codex.cleanupIntervalSeconds` overrides only the Codex schedule. With a dedicated cache mount, cache maintenance runs at startup and waits 24 hours after each run.
 
 ### Alert behavior
 

@@ -123,6 +123,10 @@ if [[ -d "$codex_daemon_dir" ]]; then
 fi
 rm -f -- /home/dev/.codex/app-server-control/app-server-control.sock
 
+# Start each container run with fresh timestamps, including the startup cleanup.
+install -d -o dev -g dev -m 0750 /run/agent-devstation/monitor
+rm -f -- /run/agent-devstation/monitor/cleanup-{codex_packages,docker_images,cache}-{last_run,next_run} || true
+
 # Only an explicit interval retains the old startup run.
 if [[ -n "$cleanup_interval" && "$cleanup_interval" != 0 ]]; then
   "${as_dev[@]}" "$lib/cleanup-codex-packages.sh" --once || echo 'Codex package cleanup failed; will retry' >&2
@@ -175,7 +179,6 @@ if [[ $# -gt 0 ]]; then
   exec "${as_dev[@]}" "$@"
 fi
 
-install -d -o dev -g dev -m 0750 /run/agent-devstation/monitor
 if [[ "$cleanup_interval" != 0 ]]; then
   "${as_dev[@]}" "$lib/cleanup-codex-packages.sh" --watch &
 fi
