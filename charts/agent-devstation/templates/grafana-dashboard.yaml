@@ -1,6 +1,12 @@
 {{- if and .Values.monitoring .Values.monitoring.grafanaDashboard .Values.monitoring.grafanaDashboard.enabled }}
 {{- $uid := printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 20 | printf "devstation-%s" }}
 {{- $scope := include "agent-devstation.metricsSelector" . | replace "\"" "\\\"" }}
+{{- /* Kubelet metrics lack devstation_release. Match the PodMonitor targets by pod,
+      even when the application scrape is down (up = 0). */ -}}
+{{- $container := printf "namespace=%q,container=%q" .Release.Namespace "agent-devstation" | replace "\"" "\\\"" }}
+{{- $network := printf "namespace=%q,interface!=%q" .Release.Namespace "lo" | replace "\"" "\\\"" }}
+{{- $releasePods := printf "and on (cluster, namespace, pod) up{ %s }" $scope }}
+{{- $rangePods := printf "and on (cluster, namespace, pod) max_over_time(up{ %s }[$__range])" $scope }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,7 +27,7 @@ data:
         {
           "id": 1, "type": "stat", "title": "Remote Control",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 0, "y": 0, "w": 8, "h": 6},
+          "gridPos": {"x": 0, "y": 0, "w": 8, "h": 5},
           "targets": [
             {"refId": "A", "expr": "devstation_remote_requested{ {{ $scope }} }", "instant": true, "legendFormat": "Requested"},
             {"refId": "B", "expr": "devstation_remote_connected{ {{ $scope }} }", "instant": true, "legendFormat": "Connected"},
@@ -29,48 +35,135 @@ data:
           ]
         },
         {
-          "id": 2, "type": "stat", "title": "Sandbox ready",
+          "id": 11, "type": "stat", "title": "Container uptime",
+          "description": "Time since the current workstation container started.",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 8, "y": 0, "w": 8, "h": 6},
-          "targets": [{"refId": "A", "expr": "devstation_sandbox_ready{ {{ $scope }} }", "instant": true}]
+          "gridPos": {"x": 8, "y": 0, "w": 4, "h": 5},
+          "targets": [{"refId": "A", "expr": "time() - max((container_start_time_seconds{ {{ $container }} } > 0) {{ $releasePods }})", "instant": true}],
+          "fieldConfig": {"defaults": {"unit": "dtdurations", "noValue": "N/A"}, "overrides": []}
+        },
+        {
+          "id": 12, "type": "stat", "title": "Container restarts",
+          "description": "Restarts of the workstation container in the current pod. The count resets on pod replacement.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 12, "y": 0, "w": 4, "h": 5},
+          "targets": [{"refId": "A", "expr": "max(kube_pod_container_status_restarts_total{ {{ $container }} } {{ $releasePods }})", "instant": true}],
+          "fieldConfig": {"defaults": {"decimals": 0, "noValue": "N/A", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}]}}, "overrides": []}
+        },
+        {
+          "id": 13, "type": "stat", "title": "OOM events",
+          "description": "Out-of-memory events observed between samples in the selected time range, including previous pods. An event does not always cause a restart.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 16, "y": 0, "w": 4, "h": 5},
+          "targets": [{
+            "refId": "A", "instant": true,
+            "expr": "sum(max by (cluster, namespace, pod, id) (max_over_time(container_oom_events_total{ {{ $container }} }[$__range]) - min_over_time(container_oom_events_total{ {{ $container }} }[$__range])) {{ $rangePods }})"
+          }],
+          "fieldConfig": {"defaults": {"decimals": 0, "noValue": "N/A", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []}
         },
         {
           "id": 3, "type": "stat", "title": "Time since heartbeat",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 16, "y": 0, "w": 8, "h": 6},
+          "gridPos": {"x": 20, "y": 0, "w": 4, "h": 5},
           "targets": [{"refId": "A", "expr": "time() - devstation_monitor_timestamp_seconds{ {{ $scope }} }", "instant": true}],
           "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
         },
         {
+          "id": 8, "type": "timeseries", "title": "CPU usage",
+          "description": "CPU time used by the workstation container. 1,000 millicores equal one CPU core.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 0, "y": 5, "w": 8, "h": 8},
+          "targets": [{
+            "refId": "A", "legendFormat": "CPU",
+            "expr": "1000 * sum(max by (cluster, namespace, pod, cpu) (rate(container_cpu_usage_seconds_total{ {{ $container }} }[$__rate_interval])) {{ $releasePods }})"
+          }],
+          "fieldConfig": {"defaults": {"unit": "suffix: mCPU", "min": 0, "color": {"mode": "fixed", "fixedColor": "blue"}, "custom": {"fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"]}}
+        },
+        {
+          "id": 10, "type": "timeseries", "title": "CPU throttling",
+          "description": "Share of CPU quota periods in which the container was throttled at least once. Even a brief throttle counts for that period.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 8, "y": 5, "w": 8, "h": 8},
+          "targets": [{
+            "refId": "A", "legendFormat": "Throttled periods",
+            "expr": "max((rate(container_cpu_cfs_throttled_periods_total{ {{ $container }} }[$__rate_interval]) / (rate(container_cpu_cfs_periods_total{ {{ $container }} }[$__rate_interval]) > 0)) {{ $releasePods }})"
+          }],
+          "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "color": {"mode": "fixed", "fixedColor": "orange"}, "custom": {"fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"]}}
+        },
+        {
+          "id": 9, "type": "timeseries", "title": "RAM usage",
+          "description": "Memory working set of the workstation container, excluding inactive file cache.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 16, "y": 5, "w": 8, "h": 8},
+          "targets": [{
+            "refId": "A", "legendFormat": "Working set",
+            "expr": "sum(max by (cluster, namespace, pod) (container_memory_working_set_bytes{ {{ $container }} }) {{ $releasePods }})"
+          }],
+          "fieldConfig": {"defaults": {"unit": "bytes", "min": 0, "color": {"mode": "fixed", "fixedColor": "purple"}, "custom": {"fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"]}}
+        },
+        {
+          "id": 14, "type": "timeseries", "title": "Network traffic",
+          "description": "Pod traffic across non-loopback interfaces. Containers in the pod share its network.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 0, "y": 13, "w": 12, "h": 8},
+          "targets": [
+            {"refId": "A", "legendFormat": "Received", "expr": "sum(max by (cluster, namespace, pod, interface) (rate(container_network_receive_bytes_total{ {{ $network }} }[$__rate_interval])) {{ $releasePods }})"},
+            {"refId": "B", "legendFormat": "Sent", "expr": "sum(max by (cluster, namespace, pod, interface) (rate(container_network_transmit_bytes_total{ {{ $network }} }[$__rate_interval])) {{ $releasePods }})"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "binBps", "min": 0, "custom": {"fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"]}}
+        },
+        {
+          "id": 15, "type": "timeseries", "title": "Disk I/O",
+          "description": "Read and write throughput across the devices reported for the workstation container.",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 12, "y": 13, "w": 12, "h": 8},
+          "targets": [
+            {"refId": "A", "legendFormat": "Read", "expr": "sum(max by (cluster, namespace, pod, device) (rate(container_fs_reads_bytes_total{ {{ $container }} }[$__rate_interval])) {{ $releasePods }})"},
+            {"refId": "B", "legendFormat": "Written", "expr": "sum(max by (cluster, namespace, pod, device) (rate(container_fs_writes_bytes_total{ {{ $container }} }[$__rate_interval])) {{ $releasePods }})"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "binBps", "min": 0, "custom": {"fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"]}}
+        },
+        {
           "id": 4, "type": "timeseries", "title": "Storage used",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 0, "y": 6, "w": 16, "h": 8},
+          "gridPos": {"x": 0, "y": 21, "w": 16, "h": 8},
           "targets": [{"refId": "A", "expr": "devstation_storage_used_ratio{ {{ $scope }} }", "legendFormat": "{{ "{{volume}}" }}"}],
           "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []}
         },
         {
-          "id": 5, "type": "stat", "title": "Consecutive recovery attempts",
+          "id": 7, "type": "stat", "title": "Storage check failed",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 16, "y": 6, "w": 8, "h": 8},
-          "targets": [{"refId": "A", "expr": "devstation_consecutive_retries{ {{ $scope }} }", "instant": true}]
+          "gridPos": {"x": 16, "y": 21, "w": 8, "h": 8},
+          "targets": [{"refId": "A", "expr": "devstation_storage_probe_error{ {{ $scope }} }", "instant": true, "legendFormat": "{{ "{{volume}}" }}"}]
         },
         {
           "id": 6, "type": "timeseries", "title": "Recovery events per 15 minutes",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 0, "y": 14, "w": 16, "h": 8},
+          "gridPos": {"x": 0, "y": 29, "w": 14, "h": 8},
           "targets": [{"refId": "A", "expr": "sum by (result) (increase(devstation_recovery_total{ {{ $scope }} }[15m]))", "legendFormat": "{{ "{{result}}" }}"}]
         },
         {
-          "id": 7, "type": "stat", "title": "Storage check failed",
+          "id": 5, "type": "stat", "title": "Consecutive recovery attempts",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 16, "y": 14, "w": 8, "h": 8},
-          "targets": [{"refId": "A", "expr": "devstation_storage_probe_error{ {{ $scope }} }", "instant": true, "legendFormat": "{{ "{{volume}}" }}"}]
+          "gridPos": {"x": 14, "y": 29, "w": 5, "h": 8},
+          "targets": [{"refId": "A", "expr": "devstation_consecutive_retries{ {{ $scope }} }", "instant": true}]
         },
         {
-          "id": 8, "type": "stat", "title": "Last cleanup start",
+          "id": 2, "type": "stat", "title": "Sandbox ready",
+          "datasource": {"type": "prometheus", "uid": "$prometheus"},
+          "gridPos": {"x": 19, "y": 29, "w": 5, "h": 8},
+          "targets": [{"refId": "A", "expr": "devstation_sandbox_ready{ {{ $scope }} }", "instant": true}]
+        },
+        {
+          "id": 16, "type": "stat", "title": "Last cleanup start",
           "description": "Most recent attempt since startup, including manual runs. A start time does not indicate success.",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 0, "y": 22, "w": 12, "h": 7},
+          "gridPos": {"x": 0, "y": 37, "w": 12, "h": 7},
           "targets": [
             {"refId": "A", "expr": "(devstation_cleanup_last_run_timestamp_seconds{ {{ $scope }},cleanup=\"codex_packages\" } > 0) * 1000", "instant": true, "legendFormat": "Codex packages"},
             {"refId": "B", "expr": "(devstation_cleanup_last_run_timestamp_seconds{ {{ $scope }},cleanup=\"docker_images\" } > 0) * 1000", "instant": true, "legendFormat": "Docker images"},
@@ -80,10 +173,10 @@ data:
           "fieldConfig": {"defaults": {"unit": "dateTimeAsIso"}, "overrides": []}
         },
         {
-          "id": 9, "type": "stat", "title": "Next scheduled cleanup",
+          "id": 17, "type": "stat", "title": "Next scheduled cleanup",
           "description": "Next automatic run for each scheduled cleanup. Manual runs leave the schedule unchanged.",
           "datasource": {"type": "prometheus", "uid": "$prometheus"},
-          "gridPos": {"x": 12, "y": 22, "w": 12, "h": 7},
+          "gridPos": {"x": 12, "y": 37, "w": 12, "h": 7},
           "targets": [
             {"refId": "A", "expr": "(devstation_cleanup_next_run_timestamp_seconds{ {{ $scope }},cleanup=\"codex_packages\" } > time()) * 1000", "instant": true, "legendFormat": "Codex packages"},
             {"refId": "B", "expr": "(devstation_cleanup_next_run_timestamp_seconds{ {{ $scope }},cleanup=\"docker_images\" } > time()) * 1000", "instant": true, "legendFormat": "Docker images"},

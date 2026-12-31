@@ -1,6 +1,115 @@
 rule_files: [rules.yaml]
 evaluation_interval: 1m
 tests:
+  - name: Workstation usage excludes duplicate scrapes, sidecars and other releases even when the monitor scrape is down
+    interval: 30s
+    input_series:
+      - series: 'up{namespace="dev-test",devstation_release="preview",pod="preview-1"}'
+        values: '1 1 1 0 0'
+      - series: 'up{namespace="dev-test",devstation_release="preview-other",pod="preview-other-1"}'
+        values: '1x4'
+      - series: 'container_cpu_usage_seconds_total{namespace="dev-test",pod="preview-1",container="agent-devstation",cpu="total",job="kubelet"}'
+        values: '0+15x4'
+      - series: 'container_cpu_usage_seconds_total{namespace="dev-test",pod="preview-1",container="agent-devstation",cpu="total",job="duplicate"}'
+        values: '0+15x4'
+      - series: 'container_cpu_usage_seconds_total{namespace="dev-test",pod="preview-other-1",container="agent-devstation"}'
+        values: '0+60x4'
+      - series: 'container_memory_working_set_bytes{namespace="dev-test",pod="preview-1",container="agent-devstation",job="kubelet"}'
+        values: '268435456x4'
+      - series: 'container_memory_working_set_bytes{namespace="dev-test",pod="preview-1",container="agent-devstation",job="duplicate"}'
+        values: '268435456x4'
+      - series: 'container_memory_working_set_bytes{namespace="dev-test",pod="preview-1",container="sidecar"}'
+        values: '536870912x4'
+      - series: 'container_memory_working_set_bytes{namespace="dev-test",pod="preview-other-1",container="agent-devstation"}'
+        values: '1073741824x4'
+      - series: 'container_memory_working_set_bytes{cluster="another",namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '1073741824x4'
+      - series: 'container_cpu_cfs_throttled_periods_total{namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '0+3x4'
+      - series: 'container_cpu_cfs_periods_total{namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '0+30x4'
+      - series: 'container_start_time_seconds{namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '30x4'
+      - series: 'kube_pod_container_status_restarts_total{namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '2x4'
+      # The previous pod has disappeared but its OOM event is still in the selected range.
+      - series: 'up{namespace="dev-test",devstation_release="preview",pod="preview-old"}'
+        values: '1 1 1 1 stale'
+      - series: 'container_oom_events_total{namespace="dev-test",pod="preview-old",id="old",container="agent-devstation"}'
+        values: '3 3 4 4 stale'
+      - series: 'container_oom_events_total{namespace="dev-test",pod="preview-1",id="current",container="agent-devstation"}'
+        values: '0x4'
+      - series: 'container_oom_events_total{namespace="dev-test",pod="preview-other-1",container="agent-devstation"}'
+        values: '0+5x4'
+    promql_expr_test:
+      # Ignore floating-point noise from rate() extrapolation.
+      - expr: round(test_panel_8_A, 0.001)
+        eval_time: 2m
+        exp_samples: [{labels: '{}', value: 500}]
+      - expr: test_panel_9_A
+        eval_time: 2m
+        exp_samples: [{labels: 'test_panel_9_A{}', value: 268435456}]
+      - expr: round(test_panel_10_A, 0.001)
+        eval_time: 2m
+        exp_samples: [{labels: '{}', value: 0.1}]
+      - expr: test_panel_11_A
+        eval_time: 2m
+        exp_samples: [{labels: 'test_panel_11_A{}', value: 90}]
+      - expr: test_panel_12_A
+        eval_time: 2m
+        exp_samples: [{labels: 'test_panel_12_A{}', value: 2}]
+      - expr: test_panel_13_A
+        eval_time: 2m
+        exp_samples: [{labels: 'test_panel_13_A{}', value: 1}]
+
+  - name: Count distinct interfaces and devices while skipping loopback and duplicate collectors
+    interval: 30s
+    input_series:
+      - series: 'up{namespace="dev-test",devstation_release="preview",pod="preview-1"}'
+        values: '1x4'
+      - series: 'container_network_receive_bytes_total{namespace="dev-test",pod="preview-1",interface="eth0",job="kubelet"}'
+        values: '0+30720x4'
+      - series: 'container_network_receive_bytes_total{namespace="dev-test",pod="preview-1",interface="eth0",job="duplicate"}'
+        values: '0+30720x4'
+      - series: 'container_network_receive_bytes_total{namespace="dev-test",pod="preview-1",interface="eth1"}'
+        values: '0+15360x4'
+      - series: 'container_network_receive_bytes_total{namespace="dev-test",pod="preview-1",interface="lo"}'
+        values: '0+61440x4'
+      - series: 'container_network_transmit_bytes_total{namespace="dev-test",pod="preview-1",interface="eth0"}'
+        values: '0+15360x4'
+      - series: 'container_fs_reads_bytes_total{namespace="dev-test",pod="preview-1",container="agent-devstation",device="sda",job="kubelet"}'
+        values: '0+30720x4'
+      - series: 'container_fs_reads_bytes_total{namespace="dev-test",pod="preview-1",container="agent-devstation",device="sda",job="duplicate"}'
+        values: '0+30720x4'
+      - series: 'container_fs_reads_bytes_total{namespace="dev-test",pod="preview-1",container="agent-devstation",device="sdb"}'
+        values: '0+30720x4'
+      - series: 'container_fs_writes_bytes_total{namespace="dev-test",pod="preview-1",container="agent-devstation",device="sda"}'
+        values: '0+122880x4'
+      - series: 'container_cpu_cfs_periods_total{namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '0x4'
+      - series: 'container_cpu_cfs_throttled_periods_total{namespace="dev-test",pod="preview-1",container="agent-devstation"}'
+        values: '0x4'
+    promql_expr_test:
+      - expr: round(test_panel_14_A)
+        eval_time: 2m
+        exp_samples: [{labels: '{}', value: 1536}]
+      - expr: round(test_panel_14_B)
+        eval_time: 2m
+        exp_samples: [{labels: '{}', value: 512}]
+      - expr: round(test_panel_15_A)
+        eval_time: 2m
+        exp_samples: [{labels: '{}', value: 2048}]
+      - expr: round(test_panel_15_B)
+        eval_time: 2m
+        exp_samples: [{labels: '{}', value: 4096}]
+      # No quota periods or missing OOM metrics must not produce reassuring zeroes.
+      - expr: test_panel_10_A
+        eval_time: 2m
+        exp_samples: []
+      - expr: test_panel_13_A
+        eval_time: 2m
+        exp_samples: []
+
   - name: Warning persists across 90% fluctuations and critical escalation
     interval: 1m
     input_series:
