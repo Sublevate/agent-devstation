@@ -20,6 +20,7 @@ jobs:
       - run: bash tests/publish-release.sh
       - run: bash tests/gitops.sh
       - uses: azure/setup-helm@v4
+      - run: bash tests/publish-chart.sh
       - run: bash tests/helm-chart.sh
       - run: bash tests/monitoring-rules.sh
 

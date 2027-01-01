@@ -6,27 +6,30 @@ The image includes kubectl, Helm, Argo CD CLI, talosctl, kustomize, yq, kubectx,
 
 ## Install
 
-Use the chart in this repository. By default it creates a 20 GiB home claim and a 30 GiB project claim using the cluster's default storage class. Set `storage.className` to select another class. A release can be pinned with `image.digest` and a private registry can be configured through `image.repository` and `imagePullSecrets`.
+Each full release publishes an OCI chart to `oci://ghcr.io/sublevate/charts/agent-devstation` with the signed multi-platform image digest from that release. Choose a published chart version without the leading `v`. For example, release `v0.1.0` corresponds to chart `0.1.0`.
 
 Set `codex.cleanupTimezone` on installation and upgrades. It has no default. Replace the example time zone below with your IANA time zone. Helm rejects an empty value, and the container rejects an unknown zone before startup.
 
-When upgrading a preview installation, `--reuse-values` can carry forward the old hourly Codex cleanup interval. To switch to daily cleanup at 03:00, set `codex.cleanupIntervalSeconds` to `null` in your values file or pass `--set codex.cleanupIntervalSeconds=null` on upgrade. Docker image cleanup always uses the daily schedule when Docker is enabled.
-
 ```sh
-helm upgrade --install agent-devstation ./charts/agent-devstation \
+helm upgrade --install agent-devstation oci://ghcr.io/sublevate/charts/agent-devstation \
+  --version 0.1.0 \
   --namespace agent-devstation --create-namespace \
   --set-string codex.cleanupTimezone=America/New_York
 kubectl -n agent-devstation rollout status deployment/agent-devstation
 kubectl -n agent-devstation exec -it deployment/agent-devstation -- gosu dev bash
 ```
 
-The default image is `ghcr.io/sublevate/agent-devstation:latest`. Use a build that contains the CLI and health scripts. Before the first release with these changes, load your local build into the cluster and set `image.repository`, `image.tag` and `image.pullPolicy=Never`, or point the chart at your own registry. Prefer an immutable `image.digest` for repeatable rollouts.
+For local development, replace the OCI reference with `./charts/agent-devstation` and omit `--version`. The source chart defaults to `ghcr.io/sublevate/agent-devstation:latest`. To use a nightly build with GitOps, pin the Git revision and `image.digest` to `REV` and `DIGEST` from the same nightly run's **Verified deployment** summary.
+
+The chart creates a 20 GiB home claim and a 30 GiB project claim using the cluster's default storage class. Set `storage.className` to select another class.
 
 ## Your Helm values
 
-Keep your own values file in your GitOps repository and select it in your Argo CD Application, or pass it to Helm with `-f`. Set `codex.cleanupTimezone` and include only the [chart defaults](../charts/agent-devstation/values.yaml) you want to override.
+Keep your own values file in your GitOps repository and select it in your Argo CD Application, or pass it to Helm with `-f`. Set `codex.cleanupTimezone` and include only the [chart defaults](../charts/agent-devstation/values.yaml) you want to override. To follow the image pinned by each chart version, omit `image.digest` from your overrides and avoid `--reuse-values`, which can retain an earlier image digest.
 
-Quote image tags and resource names that YAML could interpret as numbers or booleans. For example, use `tag: "1.10"` and `existingClaim: "001"`. On the command line, use `--set-string image.tag=1.10`. A configured `image.digest` takes precedence over the tag.
+When upgrading a preview installation, remove any old hourly `codex.cleanupIntervalSeconds` override to switch to daily cleanup at 03:00. Docker image cleanup always uses the daily schedule when Docker is enabled.
+
+Quote image tags and resource names that YAML could interpret as numbers or booleans. For example, use `tag: "1.10"` and `existingClaim: "001"`. A configured `image.digest` takes precedence over the tag. To deliberately use a tag with an OCI chart, pass `--set-string image.digest= --set-string image.tag=1.10`. For a private registry, set `image.repository` and configure `imagePullSecrets` for the pod. Helm needs separate registry credentials to pull a private chart.
 
 The workstation installs Python `3.15` and Node.js `24` at startup by default. Change the quoted versions under `sdk` or use `""` to disable an SDK. Full FFmpeg is on by default. Docker and shared Chromium are optional. A saved [CLI override](cli.md#sdks-and-tools) takes precedence until you run `devstation sdk reset NAME`.
 
@@ -90,8 +93,6 @@ editor:
   enabled: true
   authMode: proxy
 ```
-
-For GitOps, use the **Verified deployment** summary of a successful main-branch nightly build containing this change. Pin the chart's Git revision to the full `REV` and set `image.digest` to the signed multi-platform `DIGEST` from that same run. Check anonymous access to the exact image separately. [GHCR package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-an-organization) can differ from repository visibility. Configure `imagePullSecrets` if the package is private.
 
 ## Cluster access
 
