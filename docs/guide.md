@@ -29,7 +29,9 @@ SDKs and their package managers are selected at runtime. Check them with `devsta
 
 Nightly publishing pulls the current Ubuntu 26.04 base and repeats package installation without using cached layers, applying available Ubuntu package upgrades. Pull-request builds can reuse cache. Nightly runs on a `main` push, a manual run, or a full workflow rerun; there is no scheduled updater. Releases continue promoting the tested nightly image.
 
-To refresh packages without a code change, open **Actions → Publish nightly image → Run workflow** and select `main`. To retry release publishing, open **Publish release image → Run workflow**, select `main`, and enter an existing published full release tag such as `v0.1.0`. The release tag must point to a commit on `main` with a successful nightly image for both architectures. Drafts and prereleases are rejected. Only the [latest full release on GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) updates `latest`. If a new nightly build has changed the digest for an already published version, publish a new version to ship that build.
+Full releases also publish a [versioned OCI Helm chart](kubernetes.md#install) after the image signature is verified. For example, release `v0.1.0` packages chart `0.1.0` from the tagged commit with the promoted image digest. Only the [latest full release on GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) updates `latest`.
+
+To refresh packages without a code change, open **Actions → Publish nightly image → Run workflow** and select `main`. To retry release publishing, open **Publish release image and Helm chart → Run workflow**, select `main`, and enter an existing published full release tag such as `v0.1.0`. The tag must point to a commit on `main` with a successful nightly image for both architectures. Drafts and prereleases are rejected. Retries keep matching versions intact. Publish a new version if the image digest or chart contents have changed.
 
 The same manual runs are available through GitHub CLI:
 
